@@ -1,0 +1,1428 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>PAKAD SALA - The Great Animal Chase</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:100%;height:100%;overflow:hidden;background:#000;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+canvas{display:block;position:fixed;top:0;left:0;width:100vw;height:100vh;image-rendering:auto}
+</style>
+</head>
+<body>
+<canvas id="C"></canvas>
+<script>
+"use strict";
+// =====================================================================
+//  PAKAD SALA - The Great Animal Chase
+//  4-leg bound gait | Day/Night | Jetpack | Sound FX | Responsive
+// =====================================================================
+
+const canvas = document.getElementById('C');
+const ctx = canvas.getContext('2d');
+
+const VW = 960, VH = 540;
+const GROUND_Y = VH - 100;
+const GRAVITY = 2200;
+const JUMP_VEL = -680;
+const DJUMP_VEL = -580;
+const SUPER_ADD = -340;
+const JET_FORCE = 3000;
+const MAX_FUEL = 3;
+const FUEL_RECH = 0.6;
+
+let scaleX = 1, scaleY = 1, offsetX = 0, offsetY = 0;
+
+function resize() {
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = window.innerWidth * dpr;
+    canvas.height = window.innerHeight * dpr;
+    const aspect = VW / VH;
+    const winAspect = canvas.width / canvas.height;
+    if (winAspect > aspect) {
+        scaleY = canvas.height / VH;
+        scaleX = scaleY;
+        offsetX = (canvas.width - VW * scaleX) / 2;
+        offsetY = 0;
+    } else {
+        scaleX = canvas.width / VW;
+        scaleY = scaleX;
+        offsetX = 0;
+        offsetY = (canvas.height - VH * scaleY) / 2;
+    }
+}
+window.addEventListener('resize', resize);
+window.addEventListener('orientationchange', () => setTimeout(resize, 150));
+resize();
+
+function beginFrame() {
+    ctx.save();
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.translate(offsetX, offsetY);
+    ctx.scale(scaleX, scaleY);
+    ctx.beginPath(); ctx.rect(0, 0, VW, VH); ctx.clip();
+}
+function endFrame() { ctx.restore(); }
+
+// =====================================================================
+//  UTILITIES
+// =====================================================================
+function lerp(a, b, t) { return a + (b - a) * t; }
+function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
+function randf(lo, hi) { return lo + Math.random() * (hi - lo); }
+function easeOutBack(t) { const c = 1.70158; return 1 + ((c + 1) * Math.pow(t - 1, 3) + c * Math.pow(t - 1, 2)); }
+function hexToRgb(hex) {
+    const r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16);
+    return { r, g, b };
+}
+function withAlpha(hex, a) { const c = hexToRgb(hex); return 'rgba(' + (c.r|0) + ',' + (c.g|0) + ',' + (c.b|0) + ',' + a + ')'; }
+function springUpdate(s, dt) { const f = -s.stiff * (s.val - s.target) - s.damp * s.vel; s.vel += f * dt; s.val += s.vel * dt; }
+function makeSpring(val, stiff, damp) { return { val, target: val, vel: 0, stiff: stiff || 120, damp: damp || 12 }; }
+
+// =====================================================================
+//  SOUND SYSTEM - 3 audio files
+// =====================================================================
+function loadSound(src) {
+    const a = new Audio(src);
+    a.preload = 'auto';
+    a.volume = 0.5;
+    return a;
+}
+const SFX = {
+    hit: loadSound('abe.mp3'),
+    jet: loadSound('tk.mp3'),
+    over: loadSound('punch.mp3'),
+};
+SFX.jet.loop = true;
+let jetPlaying = false;
+function playHit() { try { SFX.hit.currentTime = 0; SFX.hit.play().catch(()=>{}); } catch(e){} }
+function playOver() { try { SFX.over.currentTime = 0; SFX.over.play().catch(()=>{}); } catch(e){} }
+function startJet() { if (!jetPlaying) { try { SFX.jet.currentTime = 0; SFX.jet.play().catch(()=>{}); jetPlaying = true; } catch(e){} } }
+function stopJet() { if (jetPlaying) { try { SFX.jet.pause(); SFX.jet.currentTime = 0; jetPlaying = false; } catch(e){} } }
+
+// =====================================================================
+//  INPUT - FIXED: keyboard + touch/pointer unified, double-tap for both
+// =====================================================================
+const input = { tapped: false, tapX: 0, tapY: 0, pressed: false, doubleTap: false, lastTapT: 0, keys: {}, kp: {} };
+
+function sv(sx, sy) {
+    const dpr = window.devicePixelRatio || 1;
+    return { x: (sx * dpr - offsetX) / scaleX, y: (sy * dpr - offsetY) / scaleY };
+}
+
+// --- Keyboard: Space/Up/W trigger tapped (was missing!) ---
+document.addEventListener('keydown', e => {
+    if (!input.keys[e.code]) {
+        input.keys[e.code] = true;
+        input.kp[e.code] = true;
+        if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') {
+            const now = performance.now();
+            input.doubleTap = (now - input.lastTapT) < 300;
+            input.lastTapT = now;
+            input.tapped = true;
+            input.pressed = true;
+            e.preventDefault();
+        }
+    }
+    if (e.code === 'Space') e.preventDefault();
+});
+document.addEventListener('keyup', e => {
+    input.keys[e.code] = false;
+    if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') {
+        input.pressed = false;
+    }
+});
+
+// --- Pointer (mouse + touch unified) ---
+canvas.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    const p = sv(e.clientX, e.clientY);
+    const now = performance.now();
+    input.doubleTap = (now - input.lastTapT) < 300;
+    input.lastTapT = now;
+    input.tapped = true; input.tapX = p.x; input.tapY = p.y; input.pressed = true;
+});
+canvas.addEventListener('pointerup', e => { e.preventDefault(); input.pressed = false; });
+canvas.addEventListener('pointermove', e => { e.preventDefault(); });
+
+// --- Touch fallbacks (prevent scroll/zoom on mobile) ---
+canvas.addEventListener('touchstart', e => { e.preventDefault(); }, { passive: false });
+canvas.addEventListener('touchend', e => { e.preventDefault(); }, { passive: false });
+canvas.addEventListener('touchmove', e => { e.preventDefault(); }, { passive: false });
+
+// Also handle contextmenu
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+function isJump() { return input.tapped || input.kp['Space'] || input.kp['ArrowUp'] || input.kp['KeyW']; }
+function isHold() { return input.pressed || input.keys['Space'] || input.keys['ArrowUp'] || input.keys['KeyW']; }
+function clearInput() { input.tapped = false; input.doubleTap = false; input.kp = {}; }
+
+// =====================================================================
+//  PARTICLES
+// =====================================================================
+const ptcls = [];
+function emitP(x, y, vx, vy, life, sz, col, sh) {
+    if (ptcls.length >= 600) return;
+    ptcls.push({ x, y, vx, vy, life, ml: life, sz, col, sh: sh || 'c' });
+}
+function emitBurst(x, y, n, spd, life, sz, col, sh) {
+    for (let i = 0; i < n; i++) {
+        const a = randf(0, Math.PI * 2), s = randf(spd * 0.3, spd);
+        emitP(x + randf(-5, 5), y + randf(-5, 5), Math.cos(a) * s, Math.sin(a) * s - spd * 0.3, life, randf(sz * 0.5, sz), col, sh);
+    }
+}
+function emitDust(x, y) { for (let i = 0; i < 5; i++) emitP(x + randf(-10, 10), y, randf(-50, 50), randf(-90, -20), 0.45, randf(3, 7), '#B0A080'); }
+function updatePtcls(dt) {
+    for (let i = ptcls.length - 1; i >= 0; i--) {
+        const p = ptcls[i]; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 300 * dt; p.life -= dt;
+        if (p.life <= 0) ptcls.splice(i, 1);
+    }
+}
+function drawPtcls() {
+    for (const p of ptcls) {
+        const t = p.life / p.ml, s = p.sz * (0.5 + t * 0.5);
+        ctx.globalAlpha = t; ctx.fillStyle = p.col;
+        if (p.sh === 's') drawStar5(p.x, p.y, s);
+        else { ctx.beginPath(); ctx.arc(p.x, p.y, s, 0, Math.PI * 2); ctx.fill(); }
+    }
+    ctx.globalAlpha = 1;
+}
+function drawStar5(x, y, r) {
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+        const a = (i * Math.PI / 5) - Math.PI / 2, rad = i % 2 === 0 ? r : r * 0.4;
+        i === 0 ? ctx.moveTo(x + Math.cos(a) * rad, y + Math.sin(a) * rad) : ctx.lineTo(x + Math.cos(a) * rad, y + Math.sin(a) * rad);
+    }
+    ctx.closePath(); ctx.fill();
+}
+
+// =====================================================================
+//  ANIMAL DEFINITIONS - 8 animals with REALISTIC leg proportions
+//  legs: hU/hL = hind upper/lower bone, hUt/hLt = thickness
+//        fU/fL = fore upper/lower bone, fUt/fLt = thickness
+//        hR/hLf = hind reach/lift, fR/fLf = fore reach/lift
+// =====================================================================
+const ANIMALS = [
+    { id: 'rabbit', name: 'Rabbit', icon: '\u{1F430}', desc: 'Quick & agile', speed: 1.0, jmp: 1.3, sz: 0.85, bob: 3.5,
+      col: { body: '#C8B898', belly: '#F0E8D8', acc: '#FFB0B0', dk: '#806848', eye: '#281810', nose: '#FF8080', paw: '#E0D0B8', tail: '#FFF8F0' },
+      legs: { hU: 16, hL: 16, hUt: 7, hLt: 4.5, fU: 9, fL: 8, fUt: 3, fLt: 2, hR: 20, hLf: 26, fR: 10, fLf: 14 } },
+    { id: 'fox', name: 'Fox', icon: '\u{1F98A}', desc: 'Clever & swift', speed: 1.1, jmp: 1.0, sz: 0.95, bob: 2.5,
+      col: { body: '#E07828', belly: '#FFF0D0', acc: '#FFF8F0', dk: '#803810', eye: '#201008', nose: '#181818', paw: '#301810', tail: '#FFF8F0' },
+      legs: { hU: 17, hL: 16, hUt: 4.5, hLt: 3, fU: 15, fL: 14, fUt: 3.5, fLt: 2.5, hR: 18, hLf: 24, fR: 15, fLf: 18 } },
+    { id: 'deer', name: 'Deer', icon: '\u{1F98C}', desc: 'Graceful runner', speed: 1.15, jmp: 1.1, sz: 1.05, bob: 2,
+      col: { body: '#B08050', belly: '#F0E0C8', acc: '#E0C8A0', dk: '#604020', eye: '#201008', nose: '#302018', paw: '#503820', tail: '#F0E0C8' },
+      legs: { hU: 24, hL: 23, hUt: 4, hLt: 2.5, fU: 22, fL: 21, fUt: 3.5, fLt: 2.5, hR: 22, hLf: 30, fR: 20, fLf: 26 } },
+    { id: 'cat', name: 'Cat', icon: '\u{1F431}', desc: 'Slinky & precise', speed: 0.95, jmp: 1.2, sz: 0.8, bob: 2,
+      col: { body: '#909098', belly: '#D8D8E0', acc: '#FFD0D0', dk: '#505058', eye: '#183018', nose: '#FFB0B0', paw: '#787880', tail: '#909098' },
+      legs: { hU: 12, hL: 11, hUt: 4, hLt: 2.5, fU: 10, fL: 10, fUt: 3, fLt: 2, hR: 14, hLf: 18, fR: 11, fLf: 14 } },
+    { id: 'wolf', name: 'Wolf', icon: '\u{1F43A}', desc: 'Powerful hunter', speed: 1.05, jmp: 0.9, sz: 1.0, bob: 2.5,
+      col: { body: '#707880', belly: '#C0C8D0', acc: '#A0A8B0', dk: '#384048', eye: '#C8A020', nose: '#181818', paw: '#484850', tail: '#707880' },
+      legs: { hU: 20, hL: 19, hUt: 5.5, hLt: 3.5, fU: 18, fL: 16, fUt: 5, fLt: 3, hR: 18, hLf: 24, fR: 15, fLf: 20 } },
+    { id: 'lion', name: 'Lion', icon: '\u{1F981}', desc: 'King of the chase', speed: 1.08, jmp: 0.85, sz: 1.1, bob: 3,
+      col: { body: '#D0A040', belly: '#F0E0B8', acc: '#B07820', dk: '#705020', eye: '#402808', nose: '#282018', paw: '#A08030', tail: '#D0A040' },
+      legs: { hU: 22, hL: 21, hUt: 6.5, hLt: 4.5, fU: 20, fL: 18, fUt: 5.5, fLt: 4, hR: 19, hLf: 26, fR: 16, fLf: 22 } },
+    { id: 'dog', name: 'Dog', icon: '\u{1F415}', desc: 'Loyal & energetic', speed: 1.0, jmp: 1.05, sz: 0.9, bob: 3.5,
+      col: { body: '#C09050', belly: '#F0E0C0', acc: '#E0C8A0', dk: '#705020', eye: '#201008', nose: '#181818', paw: '#806030', tail: '#C09050' },
+      legs: { hU: 17, hL: 16, hUt: 5, hLt: 3, fU: 15, fL: 14, fUt: 4, fLt: 2.5, hR: 16, hLf: 22, fR: 13, fLf: 18 } },
+    { id: 'cheetah', name: 'Cheetah', icon: '\u{1F406}', desc: 'Fastest alive', speed: 1.25, jmp: 0.8, sz: 0.95, bob: 1.5,
+      col: { body: '#D8B050', belly: '#F8F0D0', acc: '#E8C868', dk: '#604810', eye: '#201008', nose: '#181818', paw: '#705020', tail: '#D8B050' },
+      legs: { hU: 23, hL: 22, hUt: 3.5, hLt: 2, fU: 21, fL: 20, fUt: 3, fLt: 2, hR: 22, hLf: 30, fR: 20, fLf: 26 } },
+];
+
+// =====================================================================
+//  GALLOP GAIT - BOUND GAIT (front pair together, hind pair follows)
+// =====================================================================
+function gallopFoot(phase, isHind) {
+    phase = ((phase % 1) + 1) % 1;
+    const stR = 0.55;
+    if (phase < stR) {
+        const t = phase / stR, ease = t * t * (3 - 2 * t);
+        return { x: lerp(0.6, -0.55, ease), y: -Math.sin(t * Math.PI) * 0.03, push: Math.sin(t * Math.PI) };
+    } else {
+        const t = (phase - stR) / (1 - stR);
+        let yLift = t < 0.3 ? Math.pow(t / 0.3, 0.65) : t < 0.5 ? 1 : Math.cos((t - 0.5) / 0.5 * Math.PI * 0.5);
+        let fwd = t < 0.15 ? t / 0.15 * 0.1 : t < 0.65 ? 0.1 + (t - 0.15) / 0.5 * 0.7 : 0.8 + (t - 0.65) / 0.35 * 0.2;
+        return { x: lerp(-0.55, 0.6, fwd), y: -yLift * (isHind ? 0.9 : 0.65), push: 0 };
+    }
+}
+function computeGallop(phase) {
+    const lf = gallopFoot(phase, false), rf = gallopFoot(phase + 0.08, false);
+    const lh = gallopFoot(phase + 0.50, true), rh = gallopFoot(phase + 0.58, true);
+    const totalPush = lh.push + rh.push + lf.push + rf.push;
+    const bob = totalPush * 1.1 - 1.2;
+    const hindAvg = (lh.x + rh.x) / 2, foreAvg = (lf.x + rf.x) / 2;
+    const spineF = clamp((hindAvg - foreAvg) * 0.45, -0.6, 0.6);
+    const pitch = spineF * 0.025 + (lf.push + rf.push - lh.push - rh.push) * 0.008;
+    return { lh, rh, lf, rf, bob, spineF, pitch };
+}
+
+// =====================================================================
+//  2-BONE IK LEG - far at 0.65 alpha
+// =====================================================================
+function drawGaitLeg(hipX, hipY, footX, footY, uLen, lLen, uThk, lThk, col, pawCol, far, bendSign) {
+    const dx = footX - hipX, dy = footY - hipY;
+    let dist = Math.sqrt(dx * dx + dy * dy);
+    dist = clamp(dist, Math.abs(uLen - lLen) * 0.3 + 3, (uLen + lLen) * 0.97);
+    const cosH = clamp((uLen * uLen + dist * dist - lLen * lLen) / (2 * uLen * dist), -1, 1);
+    const aTF = Math.atan2(dy, dx), bd = bendSign || -1;
+    const ha = aTF + bd * Math.acos(cosH);
+    const kx = hipX + Math.cos(ha) * uLen, ky = hipY + Math.sin(ha) * uLen;
+    const al = far ? 0.65 : 1;
+
+    const ua = Math.atan2(ky - hipY, kx - hipX), up = ua + Math.PI / 2;
+    const umx = (hipX + kx) / 2, umy = (hipY + ky) / 2;
+    ctx.beginPath();
+    ctx.moveTo(hipX + Math.cos(up) * uThk, hipY + Math.sin(up) * uThk);
+    ctx.quadraticCurveTo(umx + Math.cos(up) * uThk * 1.5, umy + Math.sin(up) * uThk * 1.5, kx + Math.cos(up) * lThk * 0.6, ky + Math.sin(up) * lThk * 0.6);
+    ctx.lineTo(kx - Math.cos(up) * lThk * 0.45, ky - Math.sin(up) * lThk * 0.45);
+    ctx.quadraticCurveTo(umx - Math.cos(up) * uThk * 0.5, umy - Math.sin(up) * uThk * 0.5, hipX - Math.cos(up) * uThk * 0.6, hipY - Math.sin(up) * uThk * 0.6);
+    ctx.closePath(); ctx.fillStyle = withAlpha(col, al); ctx.fill();
+
+    const la = Math.atan2(footY - ky, footX - kx), lp = la + Math.PI / 2;
+    const lmx = (kx + footX) / 2, lmy = (ky + footY) / 2;
+    ctx.beginPath();
+    ctx.moveTo(kx + Math.cos(lp) * lThk * 0.65, ky + Math.sin(lp) * lThk * 0.65);
+    ctx.quadraticCurveTo(lmx + Math.cos(lp) * lThk * 0.4, lmy + Math.sin(lp) * lThk * 0.4, footX + Math.cos(lp) * lThk * 0.15, footY + Math.sin(lp) * lThk * 0.15);
+    ctx.lineTo(footX - Math.cos(lp) * lThk * 0.15, footY - Math.sin(lp) * lThk * 0.15);
+    ctx.quadraticCurveTo(lmx - Math.cos(lp) * lThk * 0.35, lmy - Math.sin(lp) * lThk * 0.35, kx - Math.cos(lp) * lThk * 0.5, ky - Math.sin(lp) * lThk * 0.5);
+    ctx.closePath(); ctx.fillStyle = withAlpha(col, al * 0.88); ctx.fill();
+
+    ctx.beginPath(); ctx.ellipse(footX, footY + 1, lThk * 0.7, 2.5, la, 0, Math.PI * 2);
+    ctx.fillStyle = withAlpha(pawCol, al); ctx.fill();
+}
+
+// =====================================================================
+//  SHARED DRAWING HELPERS
+// =====================================================================
+function drawEye(x, y, r, col) {
+    ctx.beginPath(); ctx.ellipse(x, y, r, r * 1.15, 0, 0, Math.PI * 2);
+    ctx.fillStyle = '#FFF'; ctx.fill();
+    ctx.strokeStyle = withAlpha(col, 0.3); ctx.lineWidth = 0.7; ctx.stroke();
+    ctx.beginPath(); ctx.arc(x + r * 0.15, y, r * 0.55, 0, Math.PI * 2); ctx.fillStyle = col; ctx.fill();
+    ctx.beginPath(); ctx.arc(x - r * 0.15, y - r * 0.25, r * 0.22, 0, Math.PI * 2); ctx.fillStyle = '#FFF'; ctx.fill();
+}
+function drawNoseShape(x, y, r, col) {
+    ctx.beginPath(); ctx.moveTo(x, y - r);
+    ctx.quadraticCurveTo(x + r * 1.2, y, x, y + r * 0.7);
+    ctx.quadraticCurveTo(x - r * 1.2, y, x, y - r);
+    ctx.fillStyle = col; ctx.fill();
+}
+function bodyPath(s, bodyW, bodyH, rumpR, chestR, spineF) {
+    const bw = bodyW * s, bh = bodyH * s, r = rumpR * s, ch = chestR * s, sf = (spineF || 0) * 8 * s;
+    ctx.beginPath();
+    ctx.moveTo(bw * 0.65 + ch, bh * 0.15);
+    ctx.bezierCurveTo(bw * 0.8 + ch, -bh * 0.35, bw * 0.5, -bh + sf * 0.4, bw * 0.15, -bh * 1.05 + sf);
+    ctx.bezierCurveTo(-bw * 0.2, -bh * 1.1 + sf * 0.8, -bw * 0.65, -bh * 0.95 + sf * 0.4, -bw * 0.8 - r, -bh * 0.3);
+    ctx.bezierCurveTo(-bw * 0.85 - r, bh * 0.15, -bw * 0.65, bh * 0.7, -bw * 0.2, bh * 0.7);
+    ctx.bezierCurveTo(bw * 0.15, bh * 0.7, bw * 0.5, bh * 0.5, bw * 0.65 + ch, bh * 0.15);
+    ctx.closePath();
+}
+
+// =====================================================================
+//  ANIMAL DRAW DISPATCHER + HELPERS
+// =====================================================================
+const GND = 28;
+function beginBody(gait, s, bobAmt) {
+    const bobPx = gait.bob * (bobAmt || 3.5) * s * 0.4;
+    ctx.save(); ctx.translate(0, -bobPx); ctx.rotate(gait.pitch);
+    const sx = 1 + gait.spineF * 0.06; ctx.scale(sx, 1 / sx);
+    return bobPx;
+}
+function endBody() { ctx.restore(); }
+function headTransform(gait, s, bobAmt) {
+    const bobPx = gait.bob * (bobAmt || 3.5) * s * 0.4;
+    ctx.save(); ctx.translate(0, -bobPx * 0.55); ctx.rotate(gait.pitch * 0.4);
+}
+function endHead() { ctx.restore(); }
+
+function computeFeet(gait, s, hhx, hhy, shx, shy, anim, grounded) {
+    const L = anim.legs, gy = GND, sp = 5 * s;
+    return {
+        lhHip: { x: hhx + sp, y: hhy }, lfHip: { x: shx + sp, y: shy },
+        lhF: { x: hhx + gait.lh.x * L.hR * s + sp, y: grounded ? gy + gait.lh.y * L.hLf * s : hhy + 14 * s + gait.lh.y * L.hLf * s },
+        lfF: { x: shx + gait.lf.x * L.fR * s + sp, y: grounded ? gy + gait.lf.y * L.fLf * s : shy + 12 * s + gait.lf.y * L.fLf * s },
+        rhHip: { x: hhx - sp, y: hhy }, rfHip: { x: shx - sp, y: shy },
+        rhF: { x: hhx + gait.rh.x * L.hR * s - sp, y: grounded ? gy + gait.rh.y * L.hLf * s : hhy + 14 * s + gait.rh.y * L.hLf * s },
+        rfF: { x: shx + gait.rf.x * L.fR * s - sp, y: grounded ? gy + gait.rf.y * L.fLf * s : shy + 12 * s + gait.rf.y * L.fLf * s },
+    };
+}
+
+function drawAnimal(anim, x, y, scale, phase, vy, grounded, flip) {
+    ctx.save(); ctx.translate(x, y);
+    if (flip) ctx.scale(-1, 1);
+    const s = scale * (anim.sz || 1), c = anim.col;
+    const gait = computeGallop(phase), p = phase * Math.PI * 2;
+    if (!grounded) {
+        const af = clamp(Math.abs(vy) / 500, 0.2, 1);
+        gait.lf.x *= 0.2; gait.rf.x *= 0.2; gait.lh.x *= 0.2; gait.rh.x *= 0.2;
+        gait.lf.y = -0.55 * af; gait.rf.y = -0.45 * af; gait.lh.y = -0.7 * af; gait.rh.y = -0.6 * af;
+        gait.bob = 0; gait.spineF = vy < 0 ? 0.35 : -0.25; gait.pitch = vy * 0.0001;
+    }
+    switch (anim.id) {
+        case 'rabbit': drawRabbit(s, c, p, gait, grounded, anim); break;
+        case 'fox': drawFox(s, c, p, gait, grounded, anim); break;
+        case 'deer': drawDeer(s, c, p, gait, grounded, anim); break;
+        case 'cat': drawCat(s, c, p, gait, grounded, anim); break;
+        case 'wolf': drawWolf(s, c, p, gait, grounded, anim); break;
+        case 'lion': drawLion(s, c, p, gait, grounded, anim); break;
+        case 'dog': drawDog(s, c, p, gait, grounded, anim); break;
+        case 'cheetah': drawCheetah(s, c, p, gait, grounded, anim); break;
+    }
+    ctx.restore();
+}
+
+// Helper to draw 4 legs using animal-specific leg params
+function draw4Legs(ft, bobPx, s, c, anim, isFar) {
+    const L = anim.legs;
+    if (isFar) {
+        drawGaitLeg(ft.lhHip.x, ft.lhHip.y - bobPx, ft.lhF.x, ft.lhF.y, L.hU * s, L.hL * s, L.hUt * s, L.hLt * s, c.dk, c.paw, true, -1);
+        drawGaitLeg(ft.lfHip.x, ft.lfHip.y - bobPx, ft.lfF.x, ft.lfF.y, L.fU * s, L.fL * s, L.fUt * s, L.fLt * s, c.dk, c.paw, true, 1);
+    } else {
+        drawGaitLeg(ft.rhHip.x, ft.rhHip.y - bobPx, ft.rhF.x, ft.rhF.y, (L.hU + 2) * s, (L.hL + 2) * s, (L.hUt + 0.5) * s, L.hLt * s, c.body, c.paw, false, -1);
+        drawGaitLeg(ft.rfHip.x, ft.rfHip.y - bobPx, ft.rfF.x, ft.rfF.y, (L.fU + 2) * s, (L.fL + 1) * s, (L.fUt + 0.5) * s, L.fLt * s, c.body, c.paw, false, 1);
+    }
+}
+
+// --------- RABBIT ---------
+function drawRabbit(s, c, p, gait, gnd, anim) {
+    const hhx = -12 * s, hhy = 4 * s, shx = 16 * s, shy = 0;
+    const ft = computeFeet(gait, s, hhx, hhy, shx, shy, anim, gnd);
+    const bobPx = gait.bob * anim.bob * s * 0.4;
+    // Cotton tail
+    ctx.beginPath(); ctx.arc(-28 * s, 2 * s - bobPx, 7 * s, 0, Math.PI * 2);
+    const tg = ctx.createRadialGradient(-28 * s, -bobPx, s, -28 * s, 2 * s - bobPx, 7 * s);
+    tg.addColorStop(0, '#FFF'); tg.addColorStop(1, c.belly); ctx.fillStyle = tg; ctx.fill();
+    // Far legs
+    draw4Legs(ft, bobPx, s, c, anim, true);
+    // Body
+    beginBody(gait, s, anim.bob);
+    bodyPath(s, 32, 22, 6, 4, gait.spineF);
+    const bg = ctx.createLinearGradient(0, -24 * s, 0, 14 * s);
+    bg.addColorStop(0, c.body); bg.addColorStop(0.7, c.belly); ctx.fillStyle = bg; ctx.fill();
+    ctx.strokeStyle = withAlpha(c.dk, 0.15); ctx.lineWidth = 1; ctx.stroke();
+    ctx.beginPath(); ctx.ellipse(-2 * s, 7 * s, 14 * s, 5 * s, 0, 0, Math.PI * 2);
+    ctx.fillStyle = withAlpha(c.belly, 0.4); ctx.fill();
+    endBody();
+    // Near legs
+    draw4Legs(ft, bobPx, s, c, anim, false);
+    // Head
+    headTransform(gait, s, anim.bob);
+    const hx = 24 * s, hy = -16 * s, hr = 13 * s;
+    ctx.beginPath(); ctx.arc(hx, hy, hr, 0, Math.PI * 2);
+    const hg = ctx.createRadialGradient(hx - 2 * s, hy - 3 * s, 2 * s, hx, hy, hr);
+    hg.addColorStop(0, '#F0E8D8'); hg.addColorStop(1, c.body); ctx.fillStyle = hg; ctx.fill();
+    ctx.beginPath(); ctx.arc(hx + 3 * s, hy + 5 * s, 5 * s, 0, Math.PI * 2);
+    ctx.fillStyle = withAlpha(c.belly, 0.5); ctx.fill();
+    for (let sd = -1; sd <= 1; sd += 2) {
+        const ex = hx + sd * 3 * s, ey = hy - hr + 2 * s, et = Math.sin(p + sd * 0.5) * 3 * s;
+        ctx.beginPath(); ctx.moveTo(ex - 4 * s, ey);
+        ctx.bezierCurveTo(ex - 5 * s * sd, ey - 18 * s, ex + et, ey - 30 * s, ex + sd * 2 * s + et, ey - 28 * s);
+        ctx.bezierCurveTo(ex + 5 * s * sd + et, ey - 26 * s, ex + 5 * s * sd, ey - 10 * s, ex + 4 * s, ey);
+        ctx.closePath(); ctx.fillStyle = c.body; ctx.fill();
+        ctx.beginPath(); ctx.moveTo(ex - 2 * s, ey + s);
+        ctx.bezierCurveTo(ex - 3 * s * sd, ey - 14 * s, ex + et * 0.7, ey - 25 * s, ex + sd * 1.5 * s + et * 0.7, ey - 23 * s);
+        ctx.bezierCurveTo(ex + 3.5 * s * sd + et * 0.7, ey - 21 * s, ex + 3.5 * s * sd, ey - 8 * s, ex + 2 * s, ey + s);
+        ctx.closePath(); ctx.fillStyle = c.acc; ctx.fill();
+    }
+    drawEye(hx + 6 * s, hy - s, 4 * s, c.eye);
+    drawNoseShape(hx + 12 * s, hy + s, 2.5 * s, c.nose);
+    ctx.strokeStyle = withAlpha(c.dk, 0.25); ctx.lineWidth = 0.5;
+    for (let i = -1; i <= 1; i++) { ctx.beginPath(); ctx.moveTo(hx + 11 * s, hy + 2 * s + i * 3 * s); ctx.lineTo(hx + 22 * s, hy + i * 5 * s); ctx.stroke(); }
+    endHead();
+}
+
+// --------- FOX ---------
+function drawFox(s, c, p, gait, gnd, anim) {
+    const hhx = -12 * s, hhy = 4 * s, shx = 16 * s, shy = 0;
+    const ft = computeFeet(gait, s, hhx, hhy, shx, shy, anim, gnd);
+    const bobPx = gait.bob * anim.bob * s * 0.4;
+    // Tail
+    const tw = Math.sin(p * 1.5) * 0.15;
+    ctx.save(); ctx.translate(-26 * s, -4 * s - bobPx); ctx.rotate(-0.6 + tw + gait.spineF * 0.3);
+    ctx.beginPath(); ctx.moveTo(0, 4 * s);
+    ctx.bezierCurveTo(-8 * s, 0, -28 * s, -8 * s, -30 * s, -4 * s);
+    ctx.bezierCurveTo(-32 * s, 0, -20 * s, 10 * s, -10 * s, 10 * s);
+    ctx.bezierCurveTo(0, 10 * s, 4 * s, 8 * s, 0, 4 * s);
+    ctx.closePath(); ctx.fillStyle = c.body; ctx.fill();
+    ctx.beginPath(); ctx.moveTo(-22 * s, -2 * s);
+    ctx.bezierCurveTo(-28 * s, -6 * s, -32 * s, -2 * s, -28 * s, 4 * s);
+    ctx.bezierCurveTo(-24 * s, 8 * s, -18 * s, 4 * s, -22 * s, -2 * s);
+    ctx.fillStyle = c.tail; ctx.fill(); ctx.restore();
+    draw4Legs(ft, bobPx, s, c, anim, true);
+    beginBody(gait, s, anim.bob);
+    bodyPath(s, 34, 21, 4, 6, gait.spineF);
+    const bg = ctx.createLinearGradient(0, -22 * s, 0, 14 * s);
+    bg.addColorStop(0, c.body); bg.addColorStop(0.75, c.belly); ctx.fillStyle = bg; ctx.fill();
+    ctx.strokeStyle = withAlpha(c.dk, 0.12); ctx.lineWidth = 0.8; ctx.stroke();
+    endBody();
+    draw4Legs(ft, bobPx, s, c, anim, false);
+    headTransform(gait, s, anim.bob);
+    const hx = 28 * s, hy = -14 * s, hr = 12 * s;
+    ctx.beginPath(); ctx.ellipse(hx + 8 * s, hy + 3 * s, 8 * s, 5 * s, -0.15, 0, Math.PI * 2); ctx.fillStyle = c.belly; ctx.fill();
+    ctx.beginPath(); ctx.arc(hx, hy, hr, 0, Math.PI * 2);
+    const hg = ctx.createRadialGradient(hx - 2 * s, hy - 2 * s, 2 * s, hx, hy, hr);
+    hg.addColorStop(0, c.belly); hg.addColorStop(1, c.body); ctx.fillStyle = hg; ctx.fill();
+    for (let sd = -1; sd <= 1; sd += 2) {
+        const ex = hx + sd * 5 * s, ey = hy - hr + s;
+        ctx.beginPath(); ctx.moveTo(ex - 5 * s, ey + 2 * s); ctx.lineTo(ex + sd * 2 * s, ey - 14 * s); ctx.lineTo(ex + 5 * s, ey + 2 * s); ctx.closePath(); ctx.fillStyle = c.body; ctx.fill();
+        ctx.beginPath(); ctx.moveTo(ex - 3 * s, ey + s); ctx.lineTo(ex + sd * 1.5 * s, ey - 10 * s); ctx.lineTo(ex + 3 * s, ey + s); ctx.closePath(); ctx.fillStyle = c.acc; ctx.fill();
+    }
+    drawEye(hx + 5 * s, hy - s, 3.5 * s, c.eye);
+    drawNoseShape(hx + 15 * s, hy + 2 * s, 2.5 * s, c.nose);
+    endHead();
+}
+
+// --------- DEER ---------
+function drawDeer(s, c, p, gait, gnd, anim) {
+    const hhx = -10 * s, hhy = 4 * s, shx = 16 * s, shy = -2 * s;
+    const ft = computeFeet(gait, s, hhx, hhy, shx, shy, anim, gnd);
+    const bobPx = gait.bob * anim.bob * s * 0.4;
+    ctx.beginPath(); ctx.ellipse(-24 * s, -2 * s - bobPx, 5 * s, 4 * s, Math.sin(p) * 0.2, 0, Math.PI * 2); ctx.fillStyle = c.tail; ctx.fill();
+    draw4Legs(ft, bobPx, s, c, anim, true);
+    beginBody(gait, s, anim.bob);
+    bodyPath(s, 33, 22, 4, 4, gait.spineF);
+    const bg = ctx.createLinearGradient(0, -24 * s, 0, 14 * s);
+    bg.addColorStop(0, c.body); bg.addColorStop(0.8, c.belly); ctx.fillStyle = bg; ctx.fill();
+    endBody();
+    draw4Legs(ft, bobPx, s, c, anim, false);
+    headTransform(gait, s, anim.bob);
+    const hx = 26 * s, hy = -18 * s, hr = 11 * s;
+    ctx.beginPath(); ctx.ellipse(hx + 4 * s, hy + 3 * s, 7 * s, 5 * s, -0.1, 0, Math.PI * 2); ctx.fillStyle = c.belly; ctx.fill();
+    ctx.beginPath(); ctx.arc(hx, hy, hr, 0, Math.PI * 2); ctx.fillStyle = c.body; ctx.fill();
+    ctx.strokeStyle = c.dk; ctx.lineWidth = 2 * s; ctx.lineCap = 'round';
+    for (let sd = -1; sd <= 1; sd += 2) {
+        ctx.beginPath(); ctx.moveTo(hx + sd * 4 * s, hy - hr + s); ctx.lineTo(hx + sd * 8 * s, hy - hr - 12 * s); ctx.lineTo(hx + sd * 12 * s, hy - hr - 8 * s); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(hx + sd * 6 * s, hy - hr - 7 * s); ctx.lineTo(hx + sd * 5 * s, hy - hr - 15 * s); ctx.stroke();
+    }
+    for (let sd = -1; sd <= 1; sd += 2) {
+        ctx.beginPath(); ctx.ellipse(hx + sd * 8 * s, hy - 4 * s, 3 * s, 6 * s, sd * 0.4, 0, Math.PI * 2); ctx.fillStyle = c.body; ctx.fill();
+        ctx.beginPath(); ctx.ellipse(hx + sd * 8 * s, hy - 4 * s, 2 * s, 4 * s, sd * 0.4, 0, Math.PI * 2); ctx.fillStyle = c.acc; ctx.fill();
+    }
+    drawEye(hx + 5 * s, hy - s, 3.5 * s, c.eye); drawNoseShape(hx + 12 * s, hy + 3 * s, 2 * s, c.nose);
+    endHead();
+}
+
+// --------- CAT ---------
+function drawCat(s, c, p, gait, gnd, anim) {
+    const hhx = -10 * s, hhy = 3 * s, shx = 14 * s, shy = -s;
+    const ft = computeFeet(gait, s, hhx, hhy, shx, shy, anim, gnd);
+    const bobPx = gait.bob * anim.bob * s * 0.4;
+    const tw = Math.sin(p * 1.2) * 0.3;
+    ctx.save(); ctx.translate(-24 * s, -6 * s - bobPx); ctx.rotate(-0.4 + tw + gait.spineF * 0.4);
+    ctx.beginPath(); ctx.moveTo(0, 0);
+    ctx.bezierCurveTo(-4 * s, -8 * s, -16 * s, -18 * s, -12 * s, -24 * s);
+    ctx.bezierCurveTo(-8 * s, -28 * s, -6 * s, -20 * s, -2 * s, -14 * s);
+    ctx.bezierCurveTo(2 * s, -8 * s, 4 * s, -2 * s, 2 * s, 2 * s);
+    ctx.closePath(); ctx.fillStyle = c.body; ctx.fill(); ctx.restore();
+    draw4Legs(ft, bobPx, s, c, anim, true);
+    beginBody(gait, s, anim.bob);
+    bodyPath(s, 28, 19, 4, 4, gait.spineF);
+    const bg = ctx.createLinearGradient(0, -20 * s, 0, 12 * s);
+    bg.addColorStop(0, c.body); bg.addColorStop(0.8, c.belly); ctx.fillStyle = bg; ctx.fill();
+    ctx.strokeStyle = withAlpha(c.dk, 0.15); ctx.lineWidth = 1.5 * s;
+    for (let i = 0; i < 4; i++) { const sx = -10 * s + i * 8 * s; ctx.beginPath(); ctx.moveTo(sx, -16 * s + i * 2 * s); ctx.quadraticCurveTo(sx + 2 * s, -10 * s, sx, -4 * s + i * s); ctx.stroke(); }
+    endBody();
+    draw4Legs(ft, bobPx, s, c, anim, false);
+    headTransform(gait, s, anim.bob);
+    const hx = 22 * s, hy = -14 * s, hr = 11 * s;
+    ctx.beginPath(); ctx.arc(hx, hy, hr, 0, Math.PI * 2);
+    const hg = ctx.createRadialGradient(hx, hy - 3 * s, 2 * s, hx, hy, hr);
+    hg.addColorStop(0, c.belly); hg.addColorStop(1, c.body); ctx.fillStyle = hg; ctx.fill();
+    for (let sd = -1; sd <= 1; sd += 2) {
+        ctx.beginPath(); ctx.moveTo(hx + sd * 5 * s, hy - hr + 3 * s); ctx.lineTo(hx + sd * 8 * s, hy - hr - 10 * s); ctx.lineTo(hx + sd * 2 * s, hy - hr + s); ctx.closePath(); ctx.fillStyle = c.body; ctx.fill();
+        ctx.beginPath(); ctx.moveTo(hx + sd * 5 * s, hy - hr + 4 * s); ctx.lineTo(hx + sd * 7 * s, hy - hr - 7 * s); ctx.lineTo(hx + sd * 3 * s, hy - hr + 2 * s); ctx.closePath(); ctx.fillStyle = c.acc; ctx.fill();
+    }
+    drawEye(hx + 5 * s, hy - s, 3.5 * s, c.eye); drawNoseShape(hx + 10 * s, hy + 2 * s, 2 * s, c.nose);
+    ctx.strokeStyle = withAlpha(c.dk, 0.3); ctx.lineWidth = 0.5;
+    for (let sd = -1; sd <= 1; sd += 2) for (let i = 0; i < 3; i++) { ctx.beginPath(); ctx.moveTo(hx + 9 * s, hy + 3 * s + i * 2 * s); ctx.lineTo(hx + 20 * s, hy + sd * 4 * s + i * 2 * s); ctx.stroke(); }
+    endHead();
+}
+
+// --------- WOLF ---------
+function drawWolf(s, c, p, gait, gnd, anim) {
+    const hhx = -12 * s, hhy = 4 * s, shx = 16 * s, shy = 0;
+    const ft = computeFeet(gait, s, hhx, hhy, shx, shy, anim, gnd);
+    const bobPx = gait.bob * anim.bob * s * 0.4;
+    ctx.save(); ctx.translate(-24 * s, -4 * s - bobPx); ctx.rotate(-0.5 + Math.sin(p * 1.3) * 0.15 + gait.spineF * 0.3);
+    ctx.beginPath(); ctx.moveTo(0, 2 * s);
+    ctx.bezierCurveTo(-6 * s, -4 * s, -22 * s, -12 * s, -26 * s, -6 * s);
+    ctx.bezierCurveTo(-28 * s, 0, -18 * s, 10 * s, -8 * s, 8 * s);
+    ctx.bezierCurveTo(0, 6 * s, 4 * s, 4 * s, 0, 2 * s);
+    ctx.closePath(); ctx.fillStyle = c.body; ctx.fill(); ctx.restore();
+    draw4Legs(ft, bobPx, s, c, anim, true);
+    beginBody(gait, s, anim.bob);
+    bodyPath(s, 34, 24, 6, 4, gait.spineF);
+    const bg = ctx.createLinearGradient(0, -26 * s, 0, 14 * s);
+    bg.addColorStop(0, c.body); bg.addColorStop(0.7, c.acc); bg.addColorStop(1, c.belly); ctx.fillStyle = bg; ctx.fill();
+    endBody();
+    draw4Legs(ft, bobPx, s, c, anim, false);
+    headTransform(gait, s, anim.bob);
+    const hx = 26 * s, hy = -16 * s, hr = 13 * s;
+    ctx.beginPath(); ctx.moveTo(hx + 8 * s, hy);
+    ctx.bezierCurveTo(hx + 14 * s, hy - 4 * s, hx + 18 * s, hy + s, hx + 16 * s, hy + 5 * s);
+    ctx.bezierCurveTo(hx + 14 * s, hy + 8 * s, hx + 6 * s, hy + 6 * s, hx + 8 * s, hy); ctx.fillStyle = c.acc; ctx.fill();
+    ctx.beginPath(); ctx.arc(hx, hy, hr, 0, Math.PI * 2);
+    const hg = ctx.createRadialGradient(hx, hy - 3 * s, 3 * s, hx, hy, hr);
+    hg.addColorStop(0, c.acc); hg.addColorStop(1, c.body); ctx.fillStyle = hg; ctx.fill();
+    for (let sd = -1; sd <= 1; sd += 2) {
+        ctx.beginPath(); ctx.moveTo(hx + sd * 6 * s, hy - hr + 2 * s); ctx.lineTo(hx + sd * 9 * s, hy - hr - 13 * s); ctx.lineTo(hx + sd * s, hy - hr + s); ctx.closePath(); ctx.fillStyle = c.body; ctx.fill();
+        ctx.beginPath(); ctx.moveTo(hx + sd * 5.5 * s, hy - hr + 3 * s); ctx.lineTo(hx + sd * 8 * s, hy - hr - 9 * s); ctx.lineTo(hx + sd * 2 * s, hy - hr + 2 * s); ctx.closePath(); ctx.fillStyle = c.acc; ctx.fill();
+    }
+    const er = 3.5 * s;
+    ctx.beginPath(); ctx.ellipse(hx + 6 * s, hy - 2 * s, er, er * 1.1, 0, 0, Math.PI * 2); ctx.fillStyle = '#FFF'; ctx.fill();
+    ctx.beginPath(); ctx.ellipse(hx + 6 * s, hy - 2 * s, er * 0.5, er * 0.7, 0, 0, Math.PI * 2); ctx.fillStyle = c.eye; ctx.fill();
+    ctx.beginPath(); ctx.arc(hx + 5.5 * s, hy - 2.8 * s, er * 0.15, 0, Math.PI * 2); ctx.fillStyle = '#FFF'; ctx.fill();
+    ctx.strokeStyle = c.dk; ctx.lineWidth = 2 * s;
+    ctx.beginPath(); ctx.moveTo(hx + 2 * s, hy - 6 * s); ctx.lineTo(hx + 9 * s, hy - 5 * s); ctx.stroke();
+    drawNoseShape(hx + 15 * s, hy + 2 * s, 3 * s, c.nose);
+    endHead();
+}
+
+// --------- LION ---------
+function drawLion(s, c, p, gait, gnd, anim) {
+    const hhx = -12 * s, hhy = 6 * s, shx = 18 * s, shy = 0;
+    const ft = computeFeet(gait, s, hhx, hhy, shx, shy, anim, gnd);
+    const bobPx = gait.bob * anim.bob * s * 0.4;
+    ctx.save(); ctx.translate(-26 * s, -2 * s - bobPx); ctx.rotate(-0.3 + Math.sin(p) * 0.1 + gait.spineF * 0.2);
+    ctx.strokeStyle = c.body; ctx.lineWidth = 3 * s; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.bezierCurveTo(-10 * s, -6 * s, -24 * s, -10 * s, -28 * s, -6 * s); ctx.stroke();
+    ctx.beginPath(); ctx.arc(-28 * s, -6 * s, 4 * s, 0, Math.PI * 2); ctx.fillStyle = c.acc; ctx.fill(); ctx.restore();
+    draw4Legs(ft, bobPx, s, c, anim, true);
+    beginBody(gait, s, anim.bob);
+    bodyPath(s, 38, 26, 6, 6, gait.spineF);
+    const bg = ctx.createLinearGradient(0, -28 * s, 0, 16 * s);
+    bg.addColorStop(0, c.body); bg.addColorStop(0.8, c.belly); ctx.fillStyle = bg; ctx.fill();
+    endBody();
+    draw4Legs(ft, bobPx, s, c, anim, false);
+    headTransform(gait, s, anim.bob);
+    const hx = 28 * s, hy = -18 * s;
+    for (let i = 0; i < 14; i++) {
+        const a = (i / 14) * Math.PI * 2, mr = 18 * s + Math.sin(i * 2.5 + p) * 2 * s;
+        ctx.beginPath(); ctx.arc(hx + Math.cos(a) * mr * 0.6, hy + Math.sin(a) * mr * 0.7, 7 * s, 0, Math.PI * 2);
+        ctx.fillStyle = withAlpha(c.acc, 0.6 + Math.sin(i) * 0.3); ctx.fill();
+    }
+    ctx.beginPath(); ctx.arc(hx, hy, 14 * s, 0, Math.PI * 2); ctx.fillStyle = c.body; ctx.fill();
+    ctx.beginPath(); ctx.ellipse(hx + 8 * s, hy + 4 * s, 7 * s, 5 * s, 0, 0, Math.PI * 2); ctx.fillStyle = c.belly; ctx.fill();
+    for (let sd = -1; sd <= 1; sd += 2) {
+        ctx.beginPath(); ctx.arc(hx + sd * 10 * s, hy - 10 * s, 4 * s, 0, Math.PI * 2); ctx.fillStyle = c.body; ctx.fill();
+        ctx.beginPath(); ctx.arc(hx + sd * 10 * s, hy - 10 * s, 2.5 * s, 0, Math.PI * 2); ctx.fillStyle = c.acc; ctx.fill();
+    }
+    drawEye(hx + 6 * s, hy - 2 * s, 4 * s, c.eye); drawNoseShape(hx + 14 * s, hy + 3 * s, 3 * s, c.nose);
+    endHead();
+}
+
+// --------- DOG ---------
+function drawDog(s, c, p, gait, gnd, anim) {
+    const hhx = -10 * s, hhy = 3 * s, shx = 16 * s, shy = -s;
+    const ft = computeFeet(gait, s, hhx, hhy, shx, shy, anim, gnd);
+    const bobPx = gait.bob * anim.bob * s * 0.4;
+    const wag = Math.sin(p * 3) * 0.4;
+    ctx.save(); ctx.translate(-22 * s, -6 * s - bobPx); ctx.rotate(-0.8 + wag + gait.spineF * 0.2);
+    ctx.beginPath(); ctx.moveTo(0, 0);
+    ctx.bezierCurveTo(-2 * s, -6 * s, -4 * s, -16 * s, -2 * s, -20 * s);
+    ctx.bezierCurveTo(0, -22 * s, 4 * s, -16 * s, 2 * s, -10 * s);
+    ctx.bezierCurveTo(0, -4 * s, 2 * s, 2 * s, 0, 0);
+    ctx.fillStyle = c.body; ctx.fill(); ctx.restore();
+    draw4Legs(ft, bobPx, s, c, anim, true);
+    beginBody(gait, s, anim.bob);
+    bodyPath(s, 30, 22, 4, 4, gait.spineF);
+    const bg = ctx.createLinearGradient(0, -24 * s, 0, 14 * s);
+    bg.addColorStop(0, c.body); bg.addColorStop(0.8, c.belly); ctx.fillStyle = bg; ctx.fill();
+    endBody();
+    draw4Legs(ft, bobPx, s, c, anim, false);
+    headTransform(gait, s, anim.bob);
+    const hx = 24 * s, hy = -15 * s, hr = 12 * s;
+    ctx.beginPath(); ctx.ellipse(hx + 5 * s, hy + 3 * s, 7 * s, 5 * s, -0.1, 0, Math.PI * 2); ctx.fillStyle = c.belly; ctx.fill();
+    ctx.beginPath(); ctx.arc(hx, hy, hr, 0, Math.PI * 2); ctx.fillStyle = c.body; ctx.fill();
+    for (let sd = -1; sd <= 1; sd += 2) {
+        ctx.save(); ctx.translate(hx + sd * 8 * s, hy - 4 * s); ctx.rotate(sd * 0.3 + Math.sin(p + sd) * 0.1);
+        ctx.beginPath(); ctx.ellipse(0, 8 * s, 5 * s, 10 * s, 0, 0, Math.PI * 2); ctx.fillStyle = c.acc; ctx.fill();
+        ctx.beginPath(); ctx.ellipse(0, 8 * s, 3 * s, 7 * s, 0, 0, Math.PI * 2); ctx.fillStyle = c.belly; ctx.fill();
+        ctx.restore();
+    }
+    drawEye(hx + 5 * s, hy - 2 * s, 3.5 * s, c.eye); drawNoseShape(hx + 12 * s, hy + 2 * s, 3 * s, c.nose);
+    ctx.beginPath(); ctx.ellipse(hx + 14 * s, hy + 7 * s + Math.sin(p * 2) * s, 3 * s, 5 * s, 0.2, 0, Math.PI * 2);
+    ctx.fillStyle = '#FF8888'; ctx.fill();
+    endHead();
+}
+
+// --------- CHEETAH ---------
+function drawCheetah(s, c, p, gait, gnd, anim) {
+    const hhx = -12 * s, hhy = 4 * s, shx = 18 * s, shy = -2 * s;
+    const ft = computeFeet(gait, s, hhx, hhy, shx, shy, anim, gnd);
+    const bobPx = gait.bob * anim.bob * s * 0.4;
+    ctx.save(); ctx.translate(-26 * s, -4 * s - bobPx); ctx.rotate(-0.3 + Math.sin(p * 0.8) * 0.15 + gait.spineF * 0.4);
+    ctx.strokeStyle = c.body; ctx.lineWidth = 3.5 * s; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.bezierCurveTo(-8 * s, -4 * s, -22 * s, -8 * s, -30 * s, -2 * s); ctx.stroke();
+    ctx.strokeStyle = c.dk; ctx.beginPath(); ctx.moveTo(-26 * s, -4 * s); ctx.lineTo(-30 * s, -2 * s); ctx.stroke(); ctx.restore();
+    draw4Legs(ft, bobPx, s, c, anim, true);
+    beginBody(gait, s, anim.bob);
+    bodyPath(s, 36, 19, 2, 6, gait.spineF);
+    const bg = ctx.createLinearGradient(0, -20 * s, 0, 12 * s);
+    bg.addColorStop(0, c.body); bg.addColorStop(0.8, c.belly); ctx.fillStyle = bg; ctx.fill();
+    ctx.fillStyle = withAlpha(c.dk, 0.3);
+    const sp = [[-16,-12],[-8,-14],[0,-16],[8,-14],[16,-10],[-12,-4],[-4,-6],[4,-8],[12,-4],[-8,2],[0,0],[8,2]];
+    for (const pt of sp) { ctx.beginPath(); ctx.arc(pt[0] * s, pt[1] * s, 2 * s, 0, Math.PI * 2); ctx.fill(); }
+    endBody();
+    draw4Legs(ft, bobPx, s, c, anim, false);
+    headTransform(gait, s, anim.bob);
+    const hx = 28 * s, hy = -13 * s, hr = 10 * s;
+    ctx.beginPath(); ctx.arc(hx, hy, hr, 0, Math.PI * 2); ctx.fillStyle = c.body; ctx.fill();
+    for (let sd = -1; sd <= 1; sd += 2) {
+        ctx.beginPath(); ctx.arc(hx + sd * 7 * s, hy - 7 * s, 3.5 * s, 0, Math.PI * 2); ctx.fillStyle = c.body; ctx.fill();
+        ctx.beginPath(); ctx.arc(hx + sd * 7 * s, hy - 7 * s, 2 * s, 0, Math.PI * 2); ctx.fillStyle = c.acc; ctx.fill();
+    }
+    ctx.strokeStyle = c.dk; ctx.lineWidth = 1.5 * s;
+    ctx.beginPath(); ctx.moveTo(hx + 6 * s, hy + s); ctx.bezierCurveTo(hx + 8 * s, hy + 4 * s, hx + 7 * s, hy + 8 * s, hx + 6 * s, hy + 10 * s); ctx.stroke();
+    drawEye(hx + 5 * s, hy - s, 3.5 * s, c.eye); drawNoseShape(hx + 10 * s, hy + 2 * s, 2 * s, c.nose);
+    endHead();
+}
+
+// =====================================================================
+//  PARALLAX WORLD - DAY & NIGHT modes with enhanced visuals
+// =====================================================================
+const worldSeed = []; for (let i = 0; i < 200; i++) worldSeed.push(Math.random());
+function wr(i) { return worldSeed[i % worldSeed.length]; }
+
+function drawSky(night) {
+    const g = ctx.createLinearGradient(0, 0, 0, GROUND_Y);
+    if (night) {
+        g.addColorStop(0, '#06061e'); g.addColorStop(0.3, '#0c0c30'); g.addColorStop(0.6, '#141438'); g.addColorStop(1, '#1a2040');
+    } else {
+        g.addColorStop(0, '#78C8F0'); g.addColorStop(0.5, '#A8E0F8'); g.addColorStop(0.85, '#E8F8E0'); g.addColorStop(1, '#F0F8D0');
+    }
+    ctx.fillStyle = g; ctx.fillRect(0, 0, VW, GROUND_Y + 20);
+    if (night) {
+        // Stars
+        for (let i = 0; i < 60; i++) {
+            const x = wr(i + 150) * VW, y = wr(i + 160) * GROUND_Y * 0.7;
+            const twinkle = 0.3 + Math.sin(G.time * 2.5 + i * 1.3) * 0.3;
+            ctx.fillStyle = `rgba(255,255,255,${twinkle})`;
+            ctx.beginPath(); ctx.arc(x, y, 0.8 + wr(i + 170) * 1.5, 0, Math.PI * 2); ctx.fill();
+        }
+        // Moon
+        ctx.save();
+        ctx.shadowColor = '#FFE880'; ctx.shadowBlur = 40;
+        ctx.fillStyle = '#FFE880'; ctx.beginPath(); ctx.arc(130, 70, 32, 0, Math.PI * 2); ctx.fill();
+        ctx.shadowBlur = 0; ctx.restore();
+        ctx.fillStyle = '#10102e'; ctx.beginPath(); ctx.arc(142, 62, 26, 0, Math.PI * 2); ctx.fill();
+    } else {
+        // Sun glow
+        const sg = ctx.createRadialGradient(VW - 100, 60, 10, VW - 100, 60, 80);
+        sg.addColorStop(0, 'rgba(255,240,180,0.5)'); sg.addColorStop(0.5, 'rgba(255,220,120,0.15)'); sg.addColorStop(1, 'rgba(255,200,100,0)');
+        ctx.fillStyle = sg; ctx.fillRect(VW - 200, 0, 200, 150);
+        ctx.fillStyle = '#FFE860'; ctx.beginPath(); ctx.arc(VW - 100, 60, 22, 0, Math.PI * 2); ctx.fill();
+    }
+}
+
+function drawMountains(cam, night) {
+    for (let i = 0; i < 5; i++) {
+        const sx = ((i * 280 + 100 - cam * 0.08) % (VW + 400)) - 200;
+        const w = 200 + wr(i) * 150, h = 80 + wr(i + 50) * 80;
+        const cols = night ? ['#1a1535','#181230','#1c1838','#151030','#191535'] : ['#B8A0D0','#A898C8','#C0B0D8','#B0A0C8','#A890C0'];
+        ctx.beginPath();
+        ctx.moveTo(sx - w / 2, GROUND_Y - 40);
+        ctx.quadraticCurveTo(sx - w * 0.15, GROUND_Y - 40 - h, sx, GROUND_Y - 40 - h);
+        ctx.quadraticCurveTo(sx + w * 0.15, GROUND_Y - 40 - h, sx + w / 2, GROUND_Y - 40);
+        ctx.closePath(); ctx.fillStyle = cols[i % 5]; ctx.fill();
+        if (!night) {
+            ctx.beginPath();
+            ctx.moveTo(sx - w * 0.06, GROUND_Y - 40 - h + 12);
+            ctx.quadraticCurveTo(sx, GROUND_Y - 40 - h - 3, sx + w * 0.06, GROUND_Y - 40 - h + 12);
+            ctx.closePath(); ctx.fillStyle = '#FFFFFF80'; ctx.fill();
+        }
+    }
+}
+
+function drawClouds(cam, time, night) {
+    if (night) return; // No clouds at night, replaced by mist
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    for (let i = 0; i < 6; i++) {
+        const sx = ((i * 190 + 50 - cam * 0.03 + time * 8) % (VW + 250)) - 125;
+        const y = 35 + wr(i + 10) * 55, w = 50 + wr(i + 20) * 60;
+        ctx.beginPath(); ctx.ellipse(sx, y, w / 2, w / 5, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.ellipse(sx - w * 0.22, y + 3, w * 0.3, w / 8, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.ellipse(sx + w * 0.2, y + 2, w * 0.25, w / 9, 0, 0, Math.PI * 2); ctx.fill();
+    }
+}
+
+function drawHills(cam, night) {
+    for (let i = 0; i < 5; i++) {
+        const sx = ((i * 260 + 80 - cam * 0.2) % (VW + 500)) - 250;
+        const w = 200 + wr(i + 30) * 180, h = 50 + wr(i + 40) * 50;
+        ctx.beginPath(); ctx.moveTo(sx - w / 2, GROUND_Y - 15);
+        ctx.quadraticCurveTo(sx, GROUND_Y - 15 - h, sx + w / 2, GROUND_Y - 15);
+        ctx.closePath();
+        const cols = night ? ['#0d2818','#0a2215','#0c2618','#092012','#0b2416'] : ['#7BB060','#6AA050','#78A858','#6CA048','#72A850'];
+        ctx.fillStyle = cols[i % 5]; ctx.fill();
+    }
+}
+
+function drawTrees(cam, night) {
+    for (let i = 0; i < 12; i++) {
+        const sx = ((i * 130 + 40 - cam * 0.35) % (VW + 300)) - 150;
+        const h = 45 + wr(i + 60) * 40;
+        ctx.fillStyle = night ? '#1a1008' : '#6B4828'; ctx.fillRect(sx - 3, GROUND_Y - h * 0.45 - 5, 6, h * 0.5);
+        if (night) {
+            ctx.fillStyle = '#0a1a0a';
+            ctx.beginPath(); ctx.arc(sx, GROUND_Y - h * 0.6 - 5, h * 0.35, 0, Math.PI * 2); ctx.fill();
+        } else {
+            const g = ctx.createRadialGradient(sx, GROUND_Y - h * 0.65, 4, sx, GROUND_Y - h * 0.55, h * 0.38);
+            g.addColorStop(0, '#58B838'); g.addColorStop(0.6, '#408830'); g.addColorStop(1, '#306820');
+            ctx.fillStyle = g;
+            ctx.beginPath(); ctx.arc(sx, GROUND_Y - h * 0.6 - 5, h * 0.32, 0, Math.PI * 2); ctx.fill();
+            ctx.beginPath(); ctx.arc(sx - h * 0.14, GROUND_Y - h * 0.48 - 5, h * 0.22, 0, Math.PI * 2); ctx.fill();
+            ctx.beginPath(); ctx.arc(sx + h * 0.16, GROUND_Y - h * 0.52 - 5, h * 0.25, 0, Math.PI * 2); ctx.fill();
+        }
+    }
+}
+
+function drawBushes(cam, night) {
+    for (let i = 0; i < 18; i++) {
+        const bx = ((i * 95 + 20 - cam * 0.55) % (VW + 200)) - 100, sz = 10 + wr(i + 80) * 14;
+        const g = ctx.createRadialGradient(bx, GROUND_Y - 4, 2, bx, GROUND_Y - 2, sz);
+        if (night) { g.addColorStop(0, '#102810'); g.addColorStop(1, '#081808'); }
+        else { g.addColorStop(0, '#50A038'); g.addColorStop(1, '#308020'); }
+        ctx.fillStyle = g;
+        ctx.beginPath(); ctx.ellipse(bx, GROUND_Y - 4, sz, sz * 0.55, 0, 0, Math.PI * 2); ctx.fill();
+    }
+}
+
+function drawGround(cam, night) {
+    const g = ctx.createLinearGradient(0, GROUND_Y, 0, VH);
+    if (night) { g.addColorStop(0, '#1a3018'); g.addColorStop(0.3, '#142810'); g.addColorStop(1, '#0e1e08'); }
+    else { g.addColorStop(0, '#6B9838'); g.addColorStop(0.3, '#5A8830'); g.addColorStop(1, '#487028'); }
+    ctx.fillStyle = g; ctx.fillRect(0, GROUND_Y, VW, VH - GROUND_Y);
+    ctx.strokeStyle = night ? '#1a4018' : '#408020'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(0, GROUND_Y); ctx.lineTo(VW, GROUND_Y); ctx.stroke();
+    ctx.strokeStyle = night ? '#204818' : '#70B848'; ctx.lineWidth = 1.5;
+    for (let i = 0; i < 45; i++) {
+        const gx = ((i * 22 + 5 - cam * 0.8) % VW + VW) % VW, gh = 4 + wr(i + 100) * 8;
+        ctx.beginPath(); ctx.moveTo(gx, GROUND_Y); ctx.quadraticCurveTo(gx + (wr(i + 110) - 0.5) * 6, GROUND_Y - gh, gx + (wr(i + 120) - 0.5) * 3, GROUND_Y - gh); ctx.stroke();
+    }
+}
+
+function drawFog(cam, time) {
+    for (let i = 0; i < 8; i++) {
+        const fx = ((i * 180 + 30 - cam * 0.15 + time * 12) % (VW + 400)) - 200;
+        const fy = GROUND_Y - 20 + Math.sin(time * 0.3 + i) * 15;
+        const fw = 120 + wr(i + 130) * 100;
+        const g = ctx.createRadialGradient(fx, fy, 5, fx, fy, fw / 2);
+        g.addColorStop(0, 'rgba(100,120,140,0.15)'); g.addColorStop(1, 'rgba(100,120,140,0)');
+        ctx.fillStyle = g;
+        ctx.beginPath(); ctx.ellipse(fx, fy, fw / 2, 20, 0, 0, Math.PI * 2); ctx.fill();
+    }
+}
+
+function drawFireflies(time) {
+    for (let i = 0; i < 15; i++) {
+        const x = (wr(i + 140) * VW + Math.sin(time * 0.8 + i * 2) * 30) % VW;
+        const y = GROUND_Y - 30 - wr(i + 145) * 150 + Math.cos(time * 0.6 + i * 1.5) * 15;
+        const glow = 0.3 + Math.sin(time * 3 + i * 1.7) * 0.3;
+        ctx.save();
+        ctx.shadowColor = '#CCFF40'; ctx.shadowBlur = 8;
+        ctx.fillStyle = `rgba(200,255,60,${glow})`;
+        ctx.beginPath(); ctx.arc(x, y, 2, 0, Math.PI * 2); ctx.fill();
+        ctx.shadowBlur = 0; ctx.restore();
+    }
+}
+
+function drawWorld(cam, time, night) {
+    drawSky(night); drawMountains(cam, night); drawClouds(cam, time, night); drawHills(cam, night);
+    drawTrees(cam, night); drawBushes(cam, night); drawGround(cam, night);
+    if (night) { drawFog(cam, time); drawFireflies(time); }
+}
+
+// =====================================================================
+//  OBSTACLES - Bigger, glow, warning
+// =====================================================================
+function drawRock(x, y, w, h, night) {
+    ctx.fillStyle = 'rgba(0,0,0,0.25)'; ctx.beginPath(); ctx.ellipse(x, y + 2, w * 0.55, 5, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.save(); ctx.shadowColor = night ? '#FF2020' : '#FF4040'; ctx.shadowBlur = 14;
+    ctx.beginPath();
+    ctx.moveTo(x - w / 2, y); ctx.bezierCurveTo(x - w / 2, y - h * 0.8, x - w * 0.2, y - h, x, y - h);
+    ctx.bezierCurveTo(x + w * 0.2, y - h, x + w / 2, y - h * 0.8, x + w / 2, y); ctx.closePath();
+    const g = ctx.createLinearGradient(x, y - h, x, y);
+    if (night) { g.addColorStop(0, '#404850'); g.addColorStop(0.5, '#303840'); g.addColorStop(1, '#202830'); }
+    else { g.addColorStop(0, '#909AA0'); g.addColorStop(0.5, '#707880'); g.addColorStop(1, '#505860'); }
+    ctx.fillStyle = g; ctx.fill(); ctx.shadowBlur = 0; ctx.restore();
+    ctx.strokeStyle = night ? '#FF303080' : '#FF606080'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.beginPath(); ctx.arc(x - w * 0.1, y - h * 0.7, w * 0.12, 0, Math.PI * 2); ctx.fillStyle = night ? '#506068' : '#C0C8D0'; ctx.fill();
+}
+
+function drawLog(x, y, w, h, night) {
+    ctx.fillStyle = 'rgba(0,0,0,0.25)'; ctx.beginPath(); ctx.ellipse(x, y + 2, w * 0.55, 5, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.save(); ctx.shadowColor = night ? '#FF2020' : '#FF4040'; ctx.shadowBlur = 14;
+    ctx.beginPath(); ctx.ellipse(x, y - h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+    const g = ctx.createLinearGradient(x, y - h, x, y);
+    if (night) { g.addColorStop(0, '#3B2B18'); g.addColorStop(0.5, '#2B1B08'); g.addColorStop(1, '#1B0B00'); }
+    else { g.addColorStop(0, '#9B7B52'); g.addColorStop(0.5, '#7B5B32'); g.addColorStop(1, '#5B3B12'); }
+    ctx.fillStyle = g; ctx.fill(); ctx.shadowBlur = 0; ctx.restore();
+    ctx.strokeStyle = night ? '#FF303080' : '#FF606080'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.strokeStyle = '#A0805060'; ctx.lineWidth = 0.8;
+    for (let i = 0; i < 3; i++) { ctx.beginPath(); ctx.ellipse(x + (i - 1) * w * 0.15, y - h / 2, w * 0.08, h * 0.2, 0, 0, Math.PI * 2); ctx.stroke(); }
+}
+
+function drawStarCollect(x, y, sz, time) {
+    const glow = 0.7 + Math.sin(time * 4) * 0.3;
+    ctx.save(); ctx.translate(x, y); ctx.rotate(time * 2);
+    ctx.shadowColor = '#FFD830'; ctx.shadowBlur = 10;
+    ctx.fillStyle = `rgba(255,220,50,${glow})`; drawStar5(0, 0, sz);
+    ctx.shadowBlur = 0; ctx.fillStyle = '#FFF'; drawStar5(0, 0, sz * 0.35);
+    ctx.restore();
+}
+
+// =====================================================================
+//  UI HELPERS
+// =====================================================================
+function drawHeart(x, y, r) {
+    ctx.beginPath(); ctx.moveTo(x, y + r * 0.3);
+    ctx.bezierCurveTo(x, y - r * 0.5, x - r, y - r * 0.5, x - r, y + r * 0.1);
+    ctx.bezierCurveTo(x - r, y + r * 0.6, x, y + r, x, y + r * 1.2);
+    ctx.bezierCurveTo(x, y + r, x + r, y + r * 0.6, x + r, y + r * 0.1);
+    ctx.bezierCurveTo(x + r, y - r * 0.5, x, y - r * 0.5, x, y + r * 0.3); ctx.fill();
+}
+function roundRect(x, y, w, h, r) {
+    ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.arcTo(x + w, y, x + w, y + r, r);
+    ctx.lineTo(x + w, y + h - r); ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+    ctx.lineTo(x + r, y + h); ctx.arcTo(x, y + h, x, y + h - r, r);
+    ctx.lineTo(x, y + r); ctx.arcTo(x, y, x + r, y, r);
+}
+
+// =====================================================================
+//  GAME STATE
+// =====================================================================
+const S = { MENU: 0, SEL_YOUR: 1, SEL_OPP: 2, SEL_ROLE: 3, PLAY: 4, OVER: 5 };
+const G = {
+    state: S.MENU, time: 0, menuAnim: 0, isNight: false,
+    yourIdx: 0, oppIdx: 4, runIdx: 0, chsIdx: 4, selIdx: 0,
+    role: 'run', cardAnims: [],
+    fx: 500, fy: GROUND_Y, fvy: 0, fgnd: true, fjumps: 0, fPhase: 0,
+    bx: 200, by: GROUND_Y, bvy: 0, bgnd: true, bjumps: 0, bPhase: 0,
+    gap: 300, speed: 260, cam: 0, dist: 0, score: 0, lives: 3,
+    inv: 0, stunT: 0, fuel: MAX_FUEL, jetting: false, holdT: 0, jbw: 0,
+    obs: [], cols: [], sTimer: 0, cTimer: 0,
+    combo: 0, comboT: 0, best: 0, goT: 0, goReason: '',
+};
+function initGame() {
+    G.fx = 500; G.fy = GROUND_Y; G.fvy = 0; G.fgnd = true; G.fjumps = 0; G.fPhase = 0;
+    G.bx = 200; G.by = GROUND_Y; G.bvy = 0; G.bgnd = true; G.bjumps = 0; G.bPhase = 0;
+    G.gap = 300; G.speed = 260; G.cam = 0; G.dist = 0; G.score = 0; G.lives = 3;
+    G.inv = 0; G.stunT = 0; G.fuel = MAX_FUEL; G.jetting = false; G.holdT = 0; G.jbw = 0;
+    G.obs = []; G.cols = []; G.sTimer = 0; G.cTimer = 0;
+    G.combo = 0; G.comboT = 0; G.goT = 0; G.goReason = '';
+    ptcls.length = 0; stopJet();
+}
+
+// =====================================================================
+//  UPDATE PLAY - FIXED controls (keyboard + touch both work)
+// =====================================================================
+function updatePlay(dt) {
+    G.time += dt;
+    const isRun = G.role === 'run';
+    const pAnim = isRun ? ANIMALS[G.runIdx] : ANIMALS[G.chsIdx];
+    const aiAnim = isRun ? ANIMALS[G.chsIdx] : ANIMALS[G.runIdx];
+    const pScreenX = isRun ? VW * 0.7 : VW * 0.25;
+
+    G.speed += dt * 4;
+
+    // --- Day/Night toggle button check (top-right corner) ---
+    const dnBtnX = VW - 32, dnBtnY = 72, dnBtnR = 16;
+    if (input.tapped && ((input.tapX - dnBtnX) ** 2 + (input.tapY - dnBtnY) ** 2) < dnBtnR * dnBtnR) {
+        G.isNight = !G.isNight;
+        input.tapped = false; // consume tap - don't jump
+    }
+
+    // --- JUMP (now works for BOTH keyboard AND touch!) ---
+    const jumped = input.tapped; // keyboard also sets this now!
+    if (jumped && !G.jetting) {
+        if (isRun) {
+            if (G.fgnd) {
+                G.fvy = JUMP_VEL * pAnim.jmp; G.fgnd = false; G.fjumps = 1; G.jbw = 0.25;
+                emitDust(pScreenX, GROUND_Y);
+            } else if (G.jbw > 0 && input.doubleTap) {
+                G.fvy += SUPER_ADD * pAnim.jmp; G.jbw = 0;
+                emitBurst(pScreenX, G.fy - 10, 6, 80, 0.3, 3, '#60C0FF');
+            } else if (G.fjumps < 2) {
+                G.fvy = DJUMP_VEL * pAnim.jmp; G.fjumps = 2;
+                emitDust(pScreenX, G.fy - 20);
+            }
+        } else {
+            if (G.bgnd) {
+                G.bvy = JUMP_VEL * pAnim.jmp; G.bgnd = false; G.bjumps = 1; G.jbw = 0.25;
+                emitDust(pScreenX, GROUND_Y);
+            } else if (G.jbw > 0 && input.doubleTap) {
+                G.bvy += SUPER_ADD * pAnim.jmp; G.jbw = 0;
+                emitBurst(pScreenX, G.by - 10, 6, 80, 0.3, 3, '#60C0FF');
+            } else if (G.bjumps < 2) {
+                G.bvy = DJUMP_VEL * pAnim.jmp; G.bjumps = 2;
+                emitDust(pScreenX, G.by - 20);
+            }
+        }
+    }
+    if (G.jbw > 0) G.jbw -= dt;
+
+    // --- HOLD TO FLY (Jetpack) ---
+    if (isHold()) {
+        G.holdT += dt;
+        if (G.holdT > 0.4 && G.fuel > 0) {
+            G.jetting = true; startJet();
+            if (isRun) { G.fvy = Math.max(G.fvy - JET_FORCE * dt, -400); G.fgnd = false; }
+            else { G.bvy = Math.max(G.bvy - JET_FORCE * dt, -400); G.bgnd = false; }
+            G.fuel = Math.max(G.fuel - dt, 0);
+        } else { if (G.jetting) stopJet(); G.jetting = false; }
+    } else { G.holdT = 0; if (G.jetting) stopJet(); G.jetting = false; }
+
+    const pgnd = isRun ? G.fgnd : G.bgnd;
+    if (pgnd && !isHold()) G.fuel = Math.min(G.fuel + FUEL_RECH * dt, MAX_FUEL);
+
+    // --- PHYSICS ---
+    G.fvy += GRAVITY * dt; G.fy += G.fvy * dt;
+    if (G.fy >= GROUND_Y) { if (!G.fgnd) emitDust(G.fx - G.cam, GROUND_Y); G.fy = GROUND_Y; G.fvy = 0; G.fgnd = true; G.fjumps = 0; }
+    G.bvy += GRAVITY * dt; G.by += G.bvy * dt;
+    if (G.by >= GROUND_Y) { if (!G.bgnd) emitDust(G.bx - G.cam, GROUND_Y); G.by = GROUND_Y; G.bvy = 0; G.bgnd = true; G.bjumps = 0; }
+
+    // --- MOVEMENT ---
+    const pSpd = G.speed * pAnim.speed * (G.stunT > 0 ? 0.4 : 1) * (G.jetting ? 1.35 : 1);
+    const aiSpd = G.speed * aiAnim.speed * (isRun ? 1.01 : 0.96);
+    if (isRun) { G.fx += pSpd * dt; G.bx += aiSpd * dt; }
+    else { G.bx += pSpd * dt; G.fx += aiSpd * dt; }
+
+    // --- AI AUTO-JUMP ---
+    const aiX = isRun ? G.bx : G.fx, aiGnd = isRun ? G.bgnd : G.fgnd;
+    for (const o of G.obs) {
+        if (o.aiJ) continue;
+        const d = o.x - aiX;
+        if (d > 30 && d < 110 * aiAnim.speed && aiGnd) {
+            o.aiJ = true;
+            if (Math.random() < 0.93) {
+                if (isRun) { G.bvy = JUMP_VEL * aiAnim.jmp; G.bgnd = false; }
+                else { G.fvy = JUMP_VEL * aiAnim.jmp; G.fgnd = false; }
+            }
+        }
+    }
+
+    // --- GAP & CAMERA ---
+    G.gap = G.fx - G.bx;
+    const pX = isRun ? G.fx : G.bx;
+    G.cam = pX - pScreenX; G.dist = pX / 50;
+    G.fPhase += dt * G.speed / 85; G.bPhase += dt * G.speed * 1.05 / 85;
+    if (G.stunT > 0) G.stunT -= dt;
+
+    // --- OBSTACLES ---
+    G.sTimer -= dt;
+    if (G.sTimer <= 0) {
+        G.sTimer = randf(0.7, 1.6);
+        const ox = Math.max(G.fx, G.bx) + VW + randf(50, 150);
+        G.obs.push({ x: ox, y: GROUND_Y, w: randf(40, 60), h: randf(35, 55), t: Math.random() < 0.5 ? 'r' : 'l', pH: false, aiJ: false });
+    }
+    G.cTimer -= dt;
+    if (G.cTimer <= 0) {
+        G.cTimer = randf(0.5, 1.2);
+        G.cols.push({ x: Math.max(G.fx, G.bx) + VW + randf(50, 200), y: GROUND_Y - randf(20, 80), sz: 13, done: false });
+    }
+    G.obs = G.obs.filter(o => o.x > G.cam - 200);
+    G.cols = G.cols.filter(c => c.x > G.cam - 200 && !c.done);
+
+    // --- PLAYER OBSTACLE COLLISION ---
+    const playerX = isRun ? G.fx : G.bx, playerY = isRun ? G.fy : G.by;
+    for (const o of G.obs) {
+        if (o.pH) continue;
+        if (Math.abs(playerX - o.x) < o.w * 0.45 && Math.abs(playerY - o.y) < o.h * 0.7) {
+            o.pH = true;
+            if (G.inv <= 0) {
+                G.lives--; G.inv = 1.5; G.stunT = 0.35;
+                playHit(); // SOUND: obstacle hit
+                emitBurst(pScreenX, playerY - 20, 12, 130, 0.5, 5, '#FF4040');
+                if (G.lives <= 0) { gameOver('lives'); return; }
+            }
+        }
+    }
+
+    // --- STAR COLLECTION ---
+    for (const c of G.cols) {
+        if (c.done) continue;
+        if (Math.abs(playerX - c.x) < 30 && Math.abs(playerY - c.y) < 35) {
+            c.done = true; G.combo++; G.comboT = 2; G.score += 2 + G.combo;
+            emitBurst(c.x - G.cam, c.y, 10, 150, 0.5, 4, '#FFD830', 's');
+        }
+    }
+
+    // --- WIN/LOSE ---
+    if (isRun) { if (G.gap < 25) { gameOver('caught'); return; } }
+    else { if (G.gap < 25) { gameOver('win'); return; } if (G.gap > 650) { gameOver('escaped'); return; } }
+    G.score += dt * 2;
+    if (G.inv > 0) G.inv -= dt;
+    if (G.comboT > 0) { G.comboT -= dt; if (G.comboT <= 0) G.combo = 0; }
+
+    // --- JETPACK FLAME PARTICLES ---
+    if (G.jetting) { for (let i = 0; i < 3; i++) emitP(pScreenX + randf(-5, 5), (isRun ? G.fy : G.by) + 5, randf(-20, 20), randf(40, 80), 0.2, randf(3, 5), ['#FF4020','#FF8020','#FFD020'][i]); }
+    if (pgnd && Math.random() < 0.35) emitP(pScreenX + randf(-8, 8), GROUND_Y, randf(-25, 25), randf(-40, -10), 0.35, randf(2, 4), G.isNight ? '#504830' : '#A09070');
+    updatePtcls(dt);
+}
+
+function gameOver(reason) {
+    G.state = S.OVER; G.goT = 0; G.goReason = reason;
+    if (Math.floor(G.score) > G.best) G.best = Math.floor(G.score);
+    stopJet();
+    playOver(); // SOUND: game over
+}
+
+// =====================================================================
+//  DRAW PLAY
+// =====================================================================
+function drawPlay() {
+    const cam = G.cam, isRun = G.role === 'run', night = G.isNight;
+    const pScreenX = isRun ? VW * 0.7 : VW * 0.25;
+    drawWorld(cam, G.time, night);
+
+    for (const o of G.obs) {
+        const sx = o.x - cam;
+        if (sx < -80 || sx > VW + 80) continue;
+        if (o.t === 'r') drawRock(sx, o.y, o.w, o.h, night); else drawLog(sx, o.y, o.w, o.h, night);
+        const px = isRun ? G.fx : G.bx, d = o.x - px;
+        if (d > 0 && d < 350 && !o.pH) {
+            const w = clamp(1 - d / 350, 0, 1);
+            ctx.font = 'bold 22px sans-serif'; ctx.textAlign = 'center';
+            ctx.fillStyle = `rgba(255,80,40,${w * 0.9})`;
+            ctx.fillText('\u26A0', sx, o.y - o.h - 14);
+        }
+    }
+
+    for (const c of G.cols) {
+        if (c.done) continue;
+        const sx = c.x - cam;
+        if (sx < -30 || sx > VW + 30) continue;
+        drawStarCollect(sx, c.y, c.sz, G.time);
+    }
+
+    const fsx = G.fx - cam, bsx = G.bx - cam;
+    ctx.fillStyle = night ? 'rgba(0,0,0,0.25)' : 'rgba(0,0,0,0.12)';
+    if (fsx > -60 && fsx < VW + 60) { ctx.beginPath(); ctx.ellipse(fsx, GROUND_Y + 3, 25, 5, 0, 0, Math.PI * 2); ctx.fill(); }
+    if (bsx > -60 && bsx < VW + 60) { ctx.beginPath(); ctx.ellipse(bsx, GROUND_Y + 3, 25, 5, 0, 0, Math.PI * 2); ctx.fill(); }
+
+    const backDim = (!isRun && G.inv > 0 && Math.sin(G.inv * 16) < 0);
+    if (!backDim && bsx > -80 && bsx < VW + 80) drawAnimal(ANIMALS[G.chsIdx], bsx, G.by - 28, 1.0, G.bPhase % 1, G.bvy, G.bgnd, false);
+    const frontDim = (isRun && G.inv > 0 && Math.sin(G.inv * 16) < 0);
+    if (!frontDim && fsx > -80 && fsx < VW + 80) drawAnimal(ANIMALS[G.runIdx], fsx, G.fy - 28, 1.0, G.fPhase % 1, G.fvy, G.fgnd, false);
+
+    if (G.jetting) {
+        ctx.beginPath(); ctx.arc(pScreenX, (isRun ? G.fy : G.by) - 15, 30, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(80,180,255,${0.3 + Math.sin(G.time * 8) * 0.2})`; ctx.lineWidth = 2; ctx.stroke();
+    }
+    drawPtcls();
+
+    // ---- HUD ----
+    ctx.fillStyle = '#FFF'; ctx.font = 'bold 26px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText(Math.floor(G.score) + '', VW / 2, 32);
+    ctx.font = '13px sans-serif'; ctx.textAlign = 'right'; ctx.fillStyle = '#E0E8F0';
+    ctx.fillText((G.dist | 0) + 'm', VW - 12, 25);
+    for (let i = 0; i < 3; i++) { ctx.fillStyle = i < G.lives ? '#FF3040' : 'rgba(255,48,64,0.2)'; drawHeart(18 + i * 26, 16, 7); }
+
+    // Fuel bar
+    const fuelX = VW - 105, fuelY = 38, fuelW = 85, fuelH = 9;
+    ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.beginPath(); roundRect(fuelX - 2, fuelY - 2, fuelW + 4, fuelH + 4, 4); ctx.fill();
+    ctx.fillStyle = G.fuel > 1 ? '#40C0FF' : G.fuel > 0.3 ? '#FFB040' : '#FF4040';
+    ctx.fillRect(fuelX, fuelY, fuelW * (G.fuel / MAX_FUEL), fuelH);
+    ctx.font = '9px sans-serif'; ctx.fillStyle = '#AAB'; ctx.textAlign = 'right';
+    ctx.fillText('\uD83D\uDE80 FUEL', fuelX - 4, fuelY + 8);
+
+    // Role indicator
+    ctx.font = 'bold 12px sans-serif'; ctx.textAlign = 'left';
+    ctx.fillStyle = isRun ? '#40FF80' : '#FF8040';
+    ctx.fillText(isRun ? '\uD83C\uDFC3 RUNNING' : '\uD83D\uDD25 CHASING', 14, 46);
+
+    // Gap
+    ctx.font = '11px sans-serif'; ctx.fillStyle = '#DDD'; ctx.textAlign = 'center';
+    ctx.fillText((isRun ? 'Gap: ' : 'Distance: ') + Math.floor(Math.max(0, G.gap)) + 'px', VW / 2, 54);
+
+    // Combo
+    if (G.combo > 1 && G.comboT > 0) { ctx.font = 'bold 16px sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#FFD830'; ctx.fillText('COMBO x' + G.combo + '!', VW / 2, 74); }
+
+    // ---- DAY/NIGHT TOGGLE BUTTON ----
+    const dnX = VW - 32, dnY = 72, dnR = 16;
+    ctx.beginPath(); ctx.arc(dnX, dnY, dnR, 0, Math.PI * 2);
+    ctx.fillStyle = night ? 'rgba(20,20,60,0.8)' : 'rgba(200,220,255,0.8)'; ctx.fill();
+    ctx.strokeStyle = night ? '#4040A0' : '#80A0C0'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.font = '16px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#FFF'; ctx.fillText(night ? '\uD83C\uDF19' : '\u2600\uFE0F', dnX, dnY);
+    ctx.textBaseline = 'alphabetic';
+
+    // Danger
+    let danger = 0;
+    if (isRun && G.gap < 120) danger = 1 - G.gap / 120;
+    if (!isRun && G.gap > 450) danger = (G.gap - 450) / 200;
+    danger = clamp(danger, 0, 1);
+    if (danger > 0.01) {
+        const vg = ctx.createLinearGradient(0, 0, 200, 0);
+        vg.addColorStop(0, `rgba(200,0,0,${danger * 0.4})`); vg.addColorStop(1, 'rgba(200,0,0,0)');
+        ctx.fillStyle = vg; ctx.fillRect(0, 0, 220, VH);
+    }
+
+    // Night overlay (subtle darkness)
+    if (night) { ctx.fillStyle = 'rgba(0,0,20,0.12)'; ctx.fillRect(0, 0, VW, VH); }
+
+    // Controls hint
+    if (G.time < 4) {
+        const a = clamp(1 - (G.time - 3), 0, 1);
+        ctx.globalAlpha = a; ctx.font = '13px sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#FFF';
+        ctx.fillText('TAP/SPACE = Jump | DOUBLE-TAP = Power Jump | HOLD = Fly', VW / 2, VH - 20);
+        ctx.globalAlpha = 1;
+    }
+}
+
+// =====================================================================
+//  MENU
+// =====================================================================
+function updateMenu(dt) {
+    G.time += dt; G.menuAnim = Math.min(G.menuAnim + dt, 2);
+    if (isJump()) { G.state = S.SEL_YOUR; G.selIdx = 0; G.cardAnims = ANIMALS.map(() => makeSpring(0, 100, 12)); }
+}
+function drawMenu() {
+    drawWorld(G.time * 20, G.time, G.isNight);
+    ctx.fillStyle = G.isNight ? 'rgba(0,0,10,0.5)' : 'rgba(0,0,0,0.35)'; ctx.fillRect(0, 0, VW, VH);
+
+    const t = clamp(G.menuAnim / 0.8, 0, 1);
+    const ty = lerp(-60, 100, easeOutBack(clamp(t, 0, 1)));
+    ctx.save(); ctx.translate(VW / 2, ty);
+    const pulse = 1 + Math.sin(G.time * 2) * 0.02; ctx.scale(pulse, pulse);
+    ctx.font = 'bold 58px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillStyle = '#FF3040'; ctx.strokeStyle = '#801020'; ctx.lineWidth = 4;
+    ctx.strokeText('PAKAD SALA', 0, 0); ctx.fillText('PAKAD SALA', 0, 0);
+    ctx.font = '20px sans-serif'; ctx.fillStyle = '#FFE8D0';
+    ctx.fillText('The Great Animal Chase', 0, 35); ctx.restore();
+
+    for (let i = 0; i < 8; i++) {
+        const ax = ((G.time * (90 + i * 12) + i * 130) % (VW + 200)) - 100;
+        drawAnimal(ANIMALS[i], ax, GROUND_Y - 28, 0.7, (G.time * 2.5 + i) % 1, 0, true, false);
+    }
+
+    if (Math.sin(G.time * 3) > 0 && t > 0.5) { ctx.font = '18px sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#FFF'; ctx.fillText('TAP ANYWHERE TO START', VW / 2, VH - 55); }
+    if (G.best > 0) { ctx.font = '15px sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#FFD830'; ctx.fillText('Best: ' + G.best, VW / 2, VH - 32); }
+
+    // Day/Night toggle on menu too
+    const dnX = VW - 32, dnY = 30, dnR = 16;
+    ctx.beginPath(); ctx.arc(dnX, dnY, dnR, 0, Math.PI * 2);
+    ctx.fillStyle = G.isNight ? 'rgba(20,20,60,0.8)' : 'rgba(200,220,255,0.8)'; ctx.fill();
+    ctx.strokeStyle = G.isNight ? '#4040A0' : '#80A0C0'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.font = '16px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#FFF'; ctx.fillText(G.isNight ? '\uD83C\uDF19' : '\u2600\uFE0F', dnX, dnY);
+    ctx.textBaseline = 'alphabetic';
+}
+
+// =====================================================================
+//  SELECTION
+// =====================================================================
+function updateSel(dt) {
+    G.time += dt;
+    if (G.cardAnims) for (let i = 0; i < G.cardAnims.length; i++) { G.cardAnims[i].target = 1; springUpdate(G.cardAnims[i], dt); }
+    if (input.kp['ArrowRight'] || input.kp['KeyD']) G.selIdx = (G.selIdx + 1) % 8;
+    if (input.kp['ArrowLeft'] || input.kp['KeyA']) G.selIdx = (G.selIdx - 1 + 8) % 8;
+    if (input.kp['ArrowDown'] || input.kp['KeyS']) G.selIdx = (G.selIdx + 4) % 8;
+    if (input.kp['ArrowUp'] || input.kp['KeyW']) G.selIdx = (G.selIdx - 4 + 8) % 8;
+    if (input.tapped) {
+        const cols = 4, cW = 180, cH = 105, gap = 15;
+        const sx = (VW - cols * (cW + gap)) / 2 + gap / 2, sy = 85;
+        for (let i = 0; i < 8; i++) {
+            const col = i % cols, row = Math.floor(i / cols);
+            const x = sx + col * (cW + gap), y = sy + row * (cH + gap);
+            if (input.tapX >= x && input.tapX <= x + cW && input.tapY >= y && input.tapY <= y + cH) {
+                const blocked = G.state === S.SEL_OPP && i === G.yourIdx;
+                if (!blocked) { if (G.selIdx === i) { confirmSel(); return; } G.selIdx = i; }
+            }
+        }
+        if (input.tapY > VH - 75 && input.tapX > VW / 2 - 100 && input.tapX < VW / 2 + 100) { confirmSel(); return; }
+    }
+    if (input.kp['Enter']) confirmSel();
+}
+function confirmSel() {
+    if (G.state === S.SEL_YOUR) {
+        G.yourIdx = G.selIdx; G.state = S.SEL_OPP;
+        G.selIdx = G.oppIdx === G.yourIdx ? (G.yourIdx + 1) % 8 : G.oppIdx;
+        G.cardAnims = ANIMALS.map(() => makeSpring(0, 100, 12));
+    } else if (G.state === S.SEL_OPP) {
+        if (G.selIdx === G.yourIdx) return;
+        G.oppIdx = G.selIdx; G.state = S.SEL_ROLE;
+    }
+}
+function drawSel() {
+    const isYour = G.state === S.SEL_YOUR;
+    const g = ctx.createLinearGradient(0, 0, 0, VH);
+    g.addColorStop(0, isYour ? '#1a1a3e' : '#3e1a1a'); g.addColorStop(1, isYour ? '#0a2040' : '#401020');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, VW, VH);
+    ctx.fillStyle = 'rgba(255,255,255,0.04)';
+    for (let i = 0; i < 30; i++) { const px = (G.time * 18 + i * 37) % VW, py = (Math.sin(G.time * 0.5 + i) * 0.5 + 0.5) * VH; ctx.beginPath(); ctx.arc(px, py, 2, 0, Math.PI * 2); ctx.fill(); }
+    ctx.font = 'bold 28px sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#FFF';
+    ctx.fillText(isYour ? 'CHOOSE YOUR ANIMAL' : 'CHOOSE YOUR OPPONENT', VW / 2, 45);
+    ctx.font = '13px sans-serif'; ctx.fillStyle = '#A0A8B0';
+    ctx.fillText(isYour ? 'Pick who you want to play as' : 'Pick who you\'ll face', VW / 2, 68);
+    const cols = 4, cW = 180, cH = 105, gap = 15;
+    const sx = (VW - cols * (cW + gap)) / 2 + gap / 2, sy = 85;
+    for (let i = 0; i < 8; i++) {
+        const col = i % cols, row = Math.floor(i / cols);
+        const anim = G.cardAnims[i] ? clamp(G.cardAnims[i].val, 0, 1.2) : 1;
+        const sc = easeOutBack(Math.min(anim, 1));
+        const x = sx + col * (cW + gap), y = sy + row * (cH + gap);
+        const sel = i === G.selIdx, blocked = !isYour && i === G.yourIdx;
+        ctx.save(); ctx.translate(x + cW / 2, y + cH / 2); ctx.scale(sc, sc); ctx.translate(-(x + cW / 2), -(y + cH / 2));
+        ctx.beginPath(); roundRect(x, y, cW, cH, 10);
+        ctx.fillStyle = blocked ? 'rgba(255,255,255,0.03)' : sel ? (isYour ? 'rgba(40,80,160,0.5)' : 'rgba(160,40,40,0.5)') : 'rgba(255,255,255,0.07)'; ctx.fill();
+        if (sel && !blocked) { ctx.strokeStyle = '#FFD830'; ctx.lineWidth = 2.5; ctx.stroke(); }
+        if (blocked) ctx.globalAlpha = 0.25;
+        drawAnimal(ANIMALS[i], x + cW * 0.3, y + cH * 0.52, 0.5, (G.time * 2 + i * 0.3) % 1, 0, true, false);
+        ctx.globalAlpha = 1;
+        ctx.font = 'bold 14px sans-serif'; ctx.textAlign = 'left'; ctx.fillStyle = blocked ? '#505050' : '#FFF';
+        ctx.fillText(ANIMALS[i].icon + ' ' + ANIMALS[i].name, x + cW * 0.52, y + 22);
+        ctx.font = '10px sans-serif'; ctx.fillStyle = blocked ? '#404040' : '#9098A8';
+        ctx.fillText(ANIMALS[i].desc, x + cW * 0.52, y + 37);
+        const bx2 = x + cW * 0.52, by2 = y + 46, bw2 = cW * 0.4, bh2 = 5;
+        ctx.fillStyle = 'rgba(255,255,255,0.08)'; ctx.fillRect(bx2, by2, bw2, bh2);
+        ctx.fillStyle = blocked ? '#333' : '#4CAF50'; ctx.fillRect(bx2, by2, bw2 * (ANIMALS[i].speed / 1.3), bh2);
+        ctx.font = '8px sans-serif'; ctx.fillStyle = '#707880'; ctx.fillText('SPD', bx2, by2 + 13);
+        ctx.fillStyle = 'rgba(255,255,255,0.08)'; ctx.fillRect(bx2, by2 + 17, bw2, bh2);
+        ctx.fillStyle = blocked ? '#333' : '#2196F3'; ctx.fillRect(bx2, by2 + 17, bw2 * (ANIMALS[i].jmp / 1.4), bh2);
+        ctx.fillText('JMP', bx2, by2 + 30);
+        if (blocked) { ctx.font = '10px sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#606060'; ctx.fillText('(Your pick)', x + cW / 2, y + cH - 5); }
+        ctx.restore();
+    }
+    const btnY = VH - 58;
+    ctx.beginPath(); roundRect(VW / 2 - 90, btnY, 180, 40, 20);
+    const bg = ctx.createLinearGradient(VW / 2 - 90, btnY, VW / 2 + 90, btnY + 40);
+    bg.addColorStop(0, '#FF3040'); bg.addColorStop(1, '#E02030'); ctx.fillStyle = bg; ctx.fill();
+    ctx.font = 'bold 16px sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#FFF';
+    ctx.fillText(isYour ? 'SELECT ANIMAL' : 'SELECT OPPONENT', VW / 2, btnY + 26);
+}
+
+// =====================================================================
+//  ROLE SELECTION
+// =====================================================================
+function updateRole(dt) {
+    G.time += dt;
+    if (input.tapped) {
+        const cx = VW / 2;
+        if (input.tapX < cx - 10 && input.tapY > VH * 0.2 && input.tapY < VH * 0.85) { G.role = 'run'; startGame(); return; }
+        if (input.tapX > cx + 10 && input.tapY > VH * 0.2 && input.tapY < VH * 0.85) { G.role = 'chase'; startGame(); return; }
+    }
+    if (input.kp['KeyA'] || input.kp['ArrowLeft']) { G.role = 'run'; startGame(); return; }
+    if (input.kp['KeyD'] || input.kp['ArrowRight']) { G.role = 'chase'; startGame(); return; }
+}
+function startGame() {
+    if (G.role === 'run') { G.runIdx = G.yourIdx; G.chsIdx = G.oppIdx; }
+    else { G.runIdx = G.oppIdx; G.chsIdx = G.yourIdx; }
+    G.state = S.PLAY; initGame();
+}
+function drawRole() {
+    const g = ctx.createLinearGradient(0, 0, 0, VH);
+    g.addColorStop(0, '#0a1830'); g.addColorStop(1, '#1a0820'); ctx.fillStyle = g; ctx.fillRect(0, 0, VW, VH);
+    ctx.fillStyle = 'rgba(255,255,255,0.05)';
+    for (let i = 0; i < 40; i++) { const px = (G.time * 10 + i * 27) % VW, py = (Math.sin(G.time * 0.3 + i * 1.7) * 0.5 + 0.5) * VH; ctx.beginPath(); ctx.arc(px, py, 1.5, 0, Math.PI * 2); ctx.fill(); }
+    ctx.font = 'bold 32px sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#FFF';
+    ctx.fillText('CHOOSE YOUR ROLE', VW / 2, 60);
+    ctx.font = '14px sans-serif'; ctx.fillStyle = '#A0A8B0';
+    ctx.fillText(ANIMALS[G.yourIdx].icon + ' ' + ANIMALS[G.yourIdx].name + '  vs  ' + ANIMALS[G.oppIdx].icon + ' ' + ANIMALS[G.oppIdx].name, VW / 2, 85);
+    const cW = 280, cH = 260, cy = VH / 2 + 20, lx = VW / 2 - cW - 20, rx = VW / 2 + 20;
+    ctx.beginPath(); roundRect(lx, cy - cH / 2, cW, cH, 16); ctx.fillStyle = 'rgba(40,120,60,0.35)'; ctx.fill();
+    ctx.strokeStyle = '#40FF80'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.font = 'bold 24px sans-serif'; ctx.fillStyle = '#40FF80'; ctx.textAlign = 'center';
+    ctx.fillText("\uD83C\uDFC3 I'LL RUN!", lx + cW / 2, cy - cH / 2 + 40);
+    ctx.font = '13px sans-serif'; ctx.fillStyle = '#90D0A0';
+    ctx.fillText('Escape from ' + ANIMALS[G.oppIdx].name + '!', lx + cW / 2, cy - cH / 2 + 65);
+    ctx.fillText('Avoid obstacles & collect stars', lx + cW / 2, cy - cH / 2 + 85);
+    ctx.fillText('Hold to fly with jetpack!', lx + cW / 2, cy - cH / 2 + 105);
+    drawAnimal(ANIMALS[G.yourIdx], lx + cW / 2 - 20, cy + 50, 0.9, (G.time * 2.5) % 1, 0, true, false);
+    drawAnimal(ANIMALS[G.oppIdx], lx + cW / 2 - 80, cy + 50, 0.7, (G.time * 2.2) % 1, 0, true, false);
+    ctx.beginPath(); roundRect(rx, cy - cH / 2, cW, cH, 16); ctx.fillStyle = 'rgba(160,40,20,0.35)'; ctx.fill();
+    ctx.strokeStyle = '#FF8040'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.font = 'bold 24px sans-serif'; ctx.fillStyle = '#FF8040'; ctx.textAlign = 'center';
+    ctx.fillText("\uD83D\uDD25 I'LL CHASE!", rx + cW / 2, cy - cH / 2 + 40);
+    ctx.font = '13px sans-serif'; ctx.fillStyle = '#D0A090';
+    ctx.fillText('Catch ' + ANIMALS[G.oppIdx].name + '!', rx + cW / 2, cy - cH / 2 + 65);
+    ctx.fillText('Close the gap & dodge obstacles', rx + cW / 2, cy - cH / 2 + 85);
+    ctx.fillText('Use jetpack boost to catch up!', rx + cW / 2, cy - cH / 2 + 105);
+    drawAnimal(ANIMALS[G.oppIdx], rx + cW / 2 + 20, cy + 50, 0.9, (G.time * 2.5) % 1, 0, true, false);
+    drawAnimal(ANIMALS[G.yourIdx], rx + cW / 2 - 60, cy + 50, 0.7, (G.time * 2.8) % 1, 0, true, false);
+    ctx.font = '12px sans-serif'; ctx.fillStyle = '#888'; ctx.textAlign = 'center';
+    ctx.fillText('Tap a card or press A/D to choose', VW / 2, VH - 25);
+}
+
+// =====================================================================
+//  GAME OVER
+// =====================================================================
+function updateOver(dt) {
+    G.time += dt; G.goT += dt; updatePtcls(dt);
+    if (G.goT > 1.5 && isJump()) { G.state = S.MENU; G.menuAnim = 0; }
+}
+function drawOver() {
+    drawPlay();
+    const t = clamp(G.goT / 0.6, 0, 1);
+    ctx.fillStyle = `rgba(0,0,0,${0.6 * t})`; ctx.fillRect(0, 0, VW, VH);
+    const titles = { lives: 'GAME OVER', caught: 'CAUGHT!', win: 'GOTCHA!', escaped: 'ESCAPED!' };
+    const subtitles = { lives: 'You ran out of lives', caught: 'The chaser got you!', win: 'You caught the runner!', escaped: 'The runner got away!' };
+    const colors = { lives: '#FF3040', caught: '#FF3040', win: '#40FF80', escaped: '#FF8040' };
+    if (t > 0.3) {
+        const sc = easeOutBack(clamp((t - 0.3) / 0.4, 0, 1));
+        ctx.save(); ctx.translate(VW / 2, VH * 0.3); ctx.scale(sc, sc);
+        ctx.font = 'bold 52px sans-serif'; ctx.textAlign = 'center';
+        ctx.fillStyle = colors[G.goReason] || '#FFF'; ctx.strokeStyle = 'rgba(0,0,0,0.5)'; ctx.lineWidth = 3;
+        ctx.strokeText(titles[G.goReason] || 'GAME OVER', 0, 0);
+        ctx.fillText(titles[G.goReason] || 'GAME OVER', 0, 0); ctx.restore();
+    }
+    if (t > 0.6) {
+        ctx.globalAlpha = clamp((t - 0.6) / 0.3, 0, 1);
+        ctx.font = '18px sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#FFE8D0';
+        ctx.fillText(subtitles[G.goReason] || '', VW / 2, VH * 0.40);
+        ctx.fillText('Score: ' + Math.floor(G.score) + '  |  Distance: ' + (G.dist | 0) + 'm', VW / 2, VH * 0.47);
+        if (Math.floor(G.score) >= G.best && G.score > 0) {
+            ctx.font = 'bold 22px sans-serif'; ctx.fillStyle = '#FFD830';
+            const pulse = 1 + Math.sin(G.time * 4) * 0.05;
+            ctx.save(); ctx.translate(VW / 2, VH * 0.54); ctx.scale(pulse, pulse); ctx.fillText('NEW BEST!', 0, 0); ctx.restore();
+        }
+        ctx.globalAlpha = 1;
+    }
+    if (G.goT > 1.5 && Math.sin(G.time * 3) > 0) { ctx.font = '16px sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#FFF'; ctx.fillText('TAP TO CONTINUE', VW / 2, VH * 0.68); }
+}
+
+// =====================================================================
+//  MENU D/N toggle handler
+// =====================================================================
+function checkMenuDN() {
+    if (input.tapped) {
+        const dnX = VW - 32, dnY = 30, dnR = 16;
+        if (((input.tapX - dnX) ** 2 + (input.tapY - dnY) ** 2) < dnR * dnR) {
+            G.isNight = !G.isNight; input.tapped = false;
+        }
+    }
+}
+
+// =====================================================================
+//  MAIN LOOP
+// =====================================================================
+let lastT = 0;
+function loop(ts) {
+    const dt = Math.min((ts - lastT) / 1000, 0.05); lastT = ts;
+    switch (G.state) {
+        case S.MENU: checkMenuDN(); updateMenu(dt); break;
+        case S.SEL_YOUR: case S.SEL_OPP: updateSel(dt); break;
+        case S.SEL_ROLE: updateRole(dt); break;
+        case S.PLAY: updatePlay(dt); break;
+        case S.OVER: updateOver(dt); break;
+    }
+    beginFrame();
+    switch (G.state) {
+        case S.MENU: drawMenu(); break;
+        case S.SEL_YOUR: case S.SEL_OPP: drawSel(); break;
+        case S.SEL_ROLE: drawRole(); break;
+        case S.PLAY: drawPlay(); break;
+        case S.OVER: drawOver(); break;
+    }
+    endFrame();
+    clearInput();
+    requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
