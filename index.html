@@ -93,15 +93,10 @@ function loadSound(src) {
 }
 const SFX = {
     hit: loadSound('abe.mp3'),
-    jet: loadSound('tk.mp3'),
     over: loadSound('punch.mp3'),
 };
-SFX.jet.loop = true;
-let jetPlaying = false;
 function playHit() { try { SFX.hit.currentTime = 0; SFX.hit.play().catch(()=>{}); } catch(e){} }
 function playOver() { try { SFX.over.currentTime = 0; SFX.over.play().catch(()=>{}); } catch(e){} }
-function startJet() { if (!jetPlaying) { try { SFX.jet.currentTime = 0; SFX.jet.play().catch(()=>{}); jetPlaying = true; } catch(e){} } }
-function stopJet() { if (jetPlaying) { try { SFX.jet.pause(); SFX.jet.currentTime = 0; jetPlaying = false; } catch(e){} } }
 
 // =====================================================================
 //  INPUT - FIXED: keyboard + touch/pointer unified, double-tap for both
@@ -914,7 +909,7 @@ function initGame() {
     G.inv = 0; G.stunT = 0; G.fuel = MAX_FUEL; G.jetting = false; G.holdT = 0; G.jbw = 0;
     G.obs = []; G.cols = []; G.sTimer = 0; G.cTimer = 0;
     G.combo = 0; G.comboT = 0; G.goT = 0; G.goReason = '';
-    ptcls.length = 0; stopJet();
+    ptcls.length = 0;
 }
 
 // =====================================================================
@@ -969,12 +964,12 @@ function updatePlay(dt) {
     if (isHold()) {
         G.holdT += dt;
         if (G.holdT > 0.4 && G.fuel > 0) {
-            G.jetting = true; startJet();
+            G.jetting = true;
             if (isRun) { G.fvy = Math.max(G.fvy - JET_FORCE * dt, -400); G.fgnd = false; }
             else { G.bvy = Math.max(G.bvy - JET_FORCE * dt, -400); G.bgnd = false; }
             G.fuel = Math.max(G.fuel - dt, 0);
-        } else { if (G.jetting) stopJet(); G.jetting = false; }
-    } else { G.holdT = 0; if (G.jetting) stopJet(); G.jetting = false; }
+        } else { G.jetting = false; }
+    } else { G.holdT = 0; G.jetting = false; }
 
     const pgnd = isRun ? G.fgnd : G.bgnd;
     if (pgnd && !isHold()) G.fuel = Math.min(G.fuel + FUEL_RECH * dt, MAX_FUEL);
@@ -1067,7 +1062,6 @@ function updatePlay(dt) {
 function gameOver(reason) {
     G.state = S.OVER; G.goT = 0; G.goReason = reason;
     if (Math.floor(G.score) > G.best) G.best = Math.floor(G.score);
-    stopJet();
     playOver(); // SOUND: game over
 }
 
